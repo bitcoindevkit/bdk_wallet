@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
 /// Verifies prevouts using `non_witness_utxo` or wallet-held Taproot parents.
 ///
 /// Why needed: A PSBT creator can falsify input amounts to hide excessive fees.
-fn check_prevouts(wallet: &Wallet, psbt: &Psbt) -> anyhow::Result<()> {
+fn check_prevouts(wallet: &Wallet<KeychainKind>, psbt: &Psbt) -> anyhow::Result<()> {
     let inputs = psbt.inputs.iter().zip(&psbt.unsigned_tx.input);
 
     let all_amounts_committed = inputs.clone().all(|(input, txin)| {
@@ -78,7 +78,11 @@ fn is_anyone_can_pay(input: &psbt::Input) -> bool {
 }
 
 /// Identifies Taproot using a wallet-held or txid-verified parent, never `witness_utxo` alone.
-fn is_verified_taproot(wallet: &Wallet, input: &psbt::Input, outpoint: OutPoint) -> bool {
+fn is_verified_taproot(
+    wallet: &Wallet<KeychainKind>,
+    input: &psbt::Input,
+    outpoint: OutPoint,
+) -> bool {
     let spends_p2tr = |parent: &Transaction| {
         parent
             .output
@@ -96,7 +100,7 @@ fn is_verified_taproot(wallet: &Wallet, input: &psbt::Input, outpoint: OutPoint)
 
 /// Checks the supplied parent, or a wallet-held Taproot parent, against `witness_utxo`.
 fn check_input_amount(
-    wallet: &Wallet,
+    wallet: &Wallet<KeychainKind>,
     input: &psbt::Input,
     outpoint: OutPoint,
     i: usize,
