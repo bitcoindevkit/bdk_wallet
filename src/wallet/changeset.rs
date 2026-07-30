@@ -1,3 +1,4 @@
+use crate::collections::BTreeMap;
 use bdk_chain::{
     ConfirmationBlockTime, Merge, indexed_tx_graph, keychain_txout, local_chain, tx_graph,
 };
@@ -37,13 +38,13 @@ type IndexedTxGraphChangeSet =
 /// ## Members and required fields
 ///
 /// The change set has certain required fields without which a [`Wallet`] cannot function.
-/// These include the [`descriptor`] and the [`bitcoin::Network`] in use. These are required to be
+/// These include the [`descriptors`] and the [`bitcoin::Network`] in use. These are required to be
 /// non-empty *in the aggregate*, meaning the field must be present and non-null in the union of all
 /// persisted changes, but may be empty in any one change set, where "empty" is defined by the
 /// [`Merge`](Merge::is_empty) implementation of that change set. This requirement also applies to
 /// the [`local_chain`] field in that the aggregate change set must include a genesis block.
 ///
-/// For example, the [`descriptor`] and [`bitcoin::Network`] are present in the first change set
+/// For example, the [`descriptors`] and [`bitcoin::Network`] are present in the first change set
 /// after wallet creation, but are usually omitted in subsequent updates, as they are not permitted
 /// to change at any point thereafter.
 ///
@@ -53,10 +54,9 @@ type IndexedTxGraphChangeSet =
 /// * [`tx_graph`](Self::tx_graph)
 /// * [`indexer`](Self::indexer)
 ///
-/// The [`change_descriptor`] is special in that its presence is optional, however the value of the
-/// change descriptor should be defined at wallet creation time and respected for the life of the
-/// wallet, meaning that if a change descriptor is originally defined, it must also be present in
-/// the aggregate change set.
+/// The set of keychains, and the descriptor bound to each, is fixed when the wallet is created.
+/// Keychains cannot be added, removed or rebound afterwards: to track a different set of
+/// keychains, create a new wallet.
 ///
 /// ## Staging
 ///
@@ -121,8 +121,7 @@ type IndexedTxGraphChangeSet =
 /// please refer to the documentation for [`WalletPersister`] and [`PersistedWallet`] for more
 /// information.
 ///
-/// [`change_descriptor`]: Self::change_descriptor
-/// [`descriptor`]: Self::descriptor
+/// [`descriptors`]: Self::descriptors
 /// [`local_chain`]: Self::local_chain
 /// [merged]: bdk_chain::Merge
 /// [`network`]: Self::network
@@ -133,12 +132,14 @@ type IndexedTxGraphChangeSet =
 /// [`Wallet::staged`]: crate::Wallet::staged
 /// [`Wallet`]: crate::Wallet
 /// [Semantic Versioning]: <https://doc.rust-lang.org/cargo/reference/semver.html>
-#[derive(Default, Debug, Clone, PartialEq, Deserialize, Serialize)]
-pub struct ChangeSet {
-    /// Descriptor for recipient addresses.
-    pub descriptor: Option<Descriptor<DescriptorPublicKey>>,
-    /// Descriptor for change addresses.
-    pub change_descriptor: Option<Descriptor<DescriptorPublicKey>>,
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct ChangeSet<K: Ord> {
+    /// The descriptor tracked by each keychain.
+    ///
+    /// This is written once, as a whole, when the wallet is created, and never changes afterwards.
+    /// Like [`network`](Self::network), [`Merge`] keeps the first non-empty value: it neither
+    /// adds keychains to it nor changes the descriptor of one it holds.
+    pub descriptors: BTreeMap<K, Descriptor<DescriptorPublicKey>>,
     /// Stores the network type of the transaction data.
     pub network: Option<bitcoin::Network>,
     /// Changes to the [`LocalChain`](local_chain::LocalChain).
@@ -152,24 +153,31 @@ pub struct ChangeSet {
     pub locked_outpoints: locked_outpoints::ChangeSet,
 }
 
-impl Merge for ChangeSet {
+impl<K: Ord> Default for ChangeSet<K> {
+    fn default() -> Self {
+        Self {
+            descriptors: BTreeMap::new(),
+            network: None,
+            local_chain: Default::default(),
+            tx_graph: Default::default(),
+            indexer: Default::default(),
+            locked_outpoints: Default::default(),
+        }
+    }
+}
+
+impl<K: Ord> Merge for ChangeSet<K> {
     /// Merge another [`ChangeSet`] into itself.
     fn merge(&mut self, other: Self) {
-        if self.descriptor.is_none() && other.descriptor.is_some() {
-            self.descriptor = other.descriptor;
+        // The keychain set is fixed at wallet creation, so it is merged as a single write-once
+        // value: first write wins. Merging per keychain would let a later changeset add a
+        // keychain, or (with `extend`) swap a descriptor out from under a loaded wallet.
+        if self.descriptors.is_empty() {
+            self.descriptors = other.descriptors;
         } else {
             debug_assert!(
-                other.descriptor.is_none() || self.descriptor == other.descriptor,
-                "descriptor must never change"
-            );
-        }
-        if self.change_descriptor.is_none() && other.change_descriptor.is_some() {
-            self.change_descriptor = other.change_descriptor;
-        } else {
-            debug_assert!(
-                other.change_descriptor.is_none()
-                    || self.change_descriptor == other.change_descriptor,
-                "change descriptor must never change"
+                other.descriptors.is_empty() || self.descriptors == other.descriptors,
+                "descriptors must never change"
             );
         }
         if self.network.is_none() && other.network.is_some() {
@@ -190,8 +198,7 @@ impl Merge for ChangeSet {
     }
 
     fn is_empty(&self) -> bool {
-        self.descriptor.is_none()
-            && self.change_descriptor.is_none()
+        self.descriptors.is_empty()
             && self.network.is_none()
             && self.local_chain.is_empty()
             && self.tx_graph.is_empty()
@@ -201,7 +208,10 @@ impl Merge for ChangeSet {
 }
 
 #[cfg(feature = "rusqlite")]
-impl ChangeSet {
+impl<K> ChangeSet<K>
+where
+    K: Ord + Clone + chain::rusqlite::ToSql + chain::rusqlite::types::FromSql,
+{
     /// Schema name for wallet.
     pub const WALLET_SCHEMA_NAME: &'static str = "bdk_wallet";
     /// Name of table to store wallet descriptors and network.
@@ -234,12 +244,29 @@ impl ChangeSet {
         )
     }
 
+    /// Name of table storing one descriptor per keychain.
+    pub const WALLET_KEYCHAIN_TABLE_NAME: &'static str = "bdk_wallet_keychain";
+
+    /// Get v2 sqlite [`ChangeSet`] schema.
+    ///
+    /// Schema v2 replaces the single-row `descriptor` / `change_descriptor` columns with one row
+    /// per keychain, so a wallet may track any number of them.
+    pub fn schema_v2() -> alloc::string::String {
+        format!(
+            "CREATE TABLE {} ( \
+                keychain TEXT PRIMARY KEY NOT NULL, \
+                descriptor TEXT NOT NULL \
+                ) STRICT;",
+            Self::WALLET_KEYCHAIN_TABLE_NAME,
+        )
+    }
+
     /// Initialize sqlite tables for wallet tables.
     pub fn init_sqlite_tables(db_tx: &chain::rusqlite::Transaction) -> chain::rusqlite::Result<()> {
         crate::rusqlite_impl::migrate_schema(
             db_tx,
             Self::WALLET_SCHEMA_NAME,
-            &[&Self::schema_v0(), &Self::schema_v1()],
+            &[&Self::schema_v0(), &Self::schema_v1(), &Self::schema_v2()],
         )?;
 
         bdk_chain::local_chain::ChangeSet::init_sqlite_tables(db_tx)?;
@@ -257,25 +284,30 @@ impl ChangeSet {
 
         let mut changeset = Self::default();
 
-        let mut wallet_statement = db_tx.prepare(&format!(
-            "SELECT descriptor, change_descriptor, network FROM {}",
-            Self::WALLET_TABLE_NAME,
-        ))?;
-        let row = wallet_statement
+        let mut network_statement =
+            db_tx.prepare(&format!("SELECT network FROM {}", Self::WALLET_TABLE_NAME,))?;
+        let row = network_statement
             .query_row([], |row| {
-                Ok((
-                    row.get::<_, Option<Impl<Descriptor<DescriptorPublicKey>>>>("descriptor")?,
-                    row.get::<_, Option<Impl<Descriptor<DescriptorPublicKey>>>>(
-                        "change_descriptor",
-                    )?,
-                    row.get::<_, Option<Impl<bitcoin::Network>>>("network")?,
-                ))
+                row.get::<_, Option<Impl<bitcoin::Network>>>("network")
             })
             .optional()?;
-        if let Some((desc, change_desc, network)) = row {
-            changeset.descriptor = desc.map(Impl::into_inner);
-            changeset.change_descriptor = change_desc.map(Impl::into_inner);
-            changeset.network = network.map(Impl::into_inner);
+        if let Some(network) = row.flatten() {
+            changeset.network = Some(network.into_inner());
+        }
+
+        let mut keychain_statement = db_tx.prepare(&format!(
+            "SELECT keychain, descriptor FROM {}",
+            Self::WALLET_KEYCHAIN_TABLE_NAME,
+        ))?;
+        let rows = keychain_statement.query_map([], |row| {
+            Ok((
+                row.get::<_, K>("keychain")?,
+                row.get::<_, Impl<Descriptor<DescriptorPublicKey>>>("descriptor")?,
+            ))
+        })?;
+        for row in rows {
+            let (keychain, Impl(descriptor)) = row?;
+            changeset.descriptors.insert(keychain, descriptor);
         }
 
         // Select locked outpoints.
@@ -311,27 +343,24 @@ impl ChangeSet {
         use chain::Impl;
         use chain::rusqlite::named_params;
 
-        let mut descriptor_statement = db_tx.prepare_cached(&format!(
-            "INSERT INTO {}(id, descriptor) VALUES(:id, :descriptor) ON CONFLICT(id) DO UPDATE SET descriptor=COALESCE({}.descriptor, :descriptor)",
-            Self::WALLET_TABLE_NAME,
-            Self::WALLET_TABLE_NAME,
+        // The keychain set is fixed at wallet creation, so it is written once, as a whole: if any
+        // keychain is already stored, the stored set wins and nothing is added to it.
+        let keychains_stored: bool = db_tx.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {})",
+                Self::WALLET_KEYCHAIN_TABLE_NAME,
+            ),
+            [],
+            |row| row.get(0),
+        )?;
+        let mut keychain_statement = db_tx.prepare_cached(&format!(
+            "INSERT OR IGNORE INTO {}(keychain, descriptor) VALUES(:keychain, :descriptor)",
+            Self::WALLET_KEYCHAIN_TABLE_NAME,
         ))?;
-        if let Some(descriptor) = &self.descriptor {
-            descriptor_statement.execute(named_params! {
-                ":id": 0,
+        for (keychain, descriptor) in self.descriptors.iter().filter(|_| !keychains_stored) {
+            keychain_statement.execute(named_params! {
+                ":keychain": keychain,
                 ":descriptor": Impl(descriptor.clone()),
-            })?;
-        }
-
-        let mut change_descriptor_statement = db_tx.prepare_cached(&format!(
-            "INSERT INTO {}(id, change_descriptor) VALUES(:id, :change_descriptor) ON CONFLICT(id) DO UPDATE SET change_descriptor=COALESCE({}.change_descriptor, :change_descriptor)",
-            Self::WALLET_TABLE_NAME,
-            Self::WALLET_TABLE_NAME,
-        ))?;
-        if let Some(change_descriptor) = &self.change_descriptor {
-            change_descriptor_statement.execute(named_params! {
-                ":id": 0,
-                ":change_descriptor": Impl(change_descriptor.clone()),
             })?;
         }
 
@@ -378,7 +407,66 @@ impl ChangeSet {
     }
 }
 
-impl From<local_chain::ChangeSet> for ChangeSet {
+#[cfg(feature = "rusqlite")]
+impl ChangeSet<crate::KeychainKind> {
+    /// Recover descriptors written by schema v0 or v1.
+    ///
+    /// Those versions stored the wallet's two descriptors as `descriptor` and `change_descriptor`
+    /// columns on a single row, rather than one row per keychain. This reads them and maps them
+    /// onto [`External`](crate::KeychainKind::External) and
+    /// [`Internal`](crate::KeychainKind::Internal).
+    ///
+    /// Only meaningful for wallets keyed by [`KeychainKind`](crate::KeychainKind): interpreting
+    /// the two legacy columns *requires* knowing they mean external and change. A wallet using a
+    /// custom keychain type has no v0/v1 database to recover, since those schemas predate custom
+    /// keychains entirely.
+    ///
+    /// Descriptors already present are left alone, so this never overwrites what schema v2 holds.
+    pub fn read_legacy_descriptors(
+        db_tx: &chain::rusqlite::Transaction,
+        changeset: &mut Self,
+    ) -> chain::rusqlite::Result<()> {
+        use crate::KeychainKind;
+        use chain::Impl;
+        use chain::rusqlite::OptionalExtension;
+
+        let mut statement = db_tx.prepare(&format!(
+            "SELECT descriptor, change_descriptor FROM {}",
+            Self::WALLET_TABLE_NAME,
+        ))?;
+        let row = statement
+            .query_row([], |row| {
+                Ok((
+                    row.get::<_, Option<Impl<Descriptor<DescriptorPublicKey>>>>("descriptor")?,
+                    row.get::<_, Option<Impl<Descriptor<DescriptorPublicKey>>>>(
+                        "change_descriptor",
+                    )?,
+                ))
+            })
+            .optional()?;
+
+        let Some((descriptor, change_descriptor)) = row else {
+            return Ok(());
+        };
+
+        if let Some(Impl(descriptor)) = descriptor {
+            changeset
+                .descriptors
+                .entry(KeychainKind::External)
+                .or_insert(descriptor);
+        }
+        if let Some(Impl(change_descriptor)) = change_descriptor {
+            changeset
+                .descriptors
+                .entry(KeychainKind::Internal)
+                .or_insert(change_descriptor);
+        }
+
+        Ok(())
+    }
+}
+
+impl<K: Ord> From<local_chain::ChangeSet> for ChangeSet<K> {
     fn from(chain: local_chain::ChangeSet) -> Self {
         Self {
             local_chain: chain,
@@ -387,7 +475,7 @@ impl From<local_chain::ChangeSet> for ChangeSet {
     }
 }
 
-impl From<IndexedTxGraphChangeSet> for ChangeSet {
+impl<K: Ord> From<IndexedTxGraphChangeSet> for ChangeSet<K> {
     fn from(indexed_tx_graph: IndexedTxGraphChangeSet) -> Self {
         Self {
             tx_graph: indexed_tx_graph.tx_graph,
@@ -397,7 +485,7 @@ impl From<IndexedTxGraphChangeSet> for ChangeSet {
     }
 }
 
-impl From<tx_graph::ChangeSet<ConfirmationBlockTime>> for ChangeSet {
+impl<K: Ord> From<tx_graph::ChangeSet<ConfirmationBlockTime>> for ChangeSet<K> {
     fn from(tx_graph: tx_graph::ChangeSet<ConfirmationBlockTime>) -> Self {
         Self {
             tx_graph,
@@ -406,7 +494,7 @@ impl From<tx_graph::ChangeSet<ConfirmationBlockTime>> for ChangeSet {
     }
 }
 
-impl From<keychain_txout::ChangeSet> for ChangeSet {
+impl<K: Ord> From<keychain_txout::ChangeSet> for ChangeSet<K> {
     fn from(indexer: keychain_txout::ChangeSet) -> Self {
         Self {
             indexer,
@@ -415,7 +503,7 @@ impl From<keychain_txout::ChangeSet> for ChangeSet {
     }
 }
 
-impl From<locked_outpoints::ChangeSet> for ChangeSet {
+impl<K: Ord> From<locked_outpoints::ChangeSet> for ChangeSet<K> {
     fn from(locked_outpoints: locked_outpoints::ChangeSet) -> Self {
         Self {
             locked_outpoints,
@@ -427,102 +515,226 @@ impl From<locked_outpoints::ChangeSet> for ChangeSet {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod test {
+    use super::*;
+
+    fn descriptor(i: usize) -> Descriptor<DescriptorPublicKey> {
+        crate::persist_test_utils::DESCRIPTORS[i].parse().unwrap()
+    }
+
     // Tests that merging `ChangeSet`s with write-once fields follows "first write wins" semantics
     //
-    // Verifies three scenarios:
-    // 1. `None` + `Some(x)` => `Some(x)` (initial write accepted)
-    // 2. `Some(x)` + `None` => `Some(x)` (field is not cleared)
-    // 3. `Some(x)` + `Some(y)` => `Some(x)` (same value, no change)
+    // Verifies four scenarios:
+    // 1. empty + x => x (initial write accepted)
+    // 2. x + empty => x (field is not cleared)
+    // 3. x + y => x (a different value is ignored)
+    // 4. x + (x plus another keychain) => x (no keychain is added after creation)
     #[cfg(not(debug_assertions))]
     #[test]
     fn merge_first_write_wins() {
-        use super::*;
-        use crate::persist_test_utils::DESCRIPTORS;
+        use crate::KeychainKind::{External, Internal};
         use bitcoin::Network;
-        let descriptor: Descriptor<DescriptorPublicKey> = DESCRIPTORS[0].parse().unwrap();
-        let change_descriptor: Descriptor<DescriptorPublicKey> = DESCRIPTORS[1].parse().unwrap();
 
-        // Scenario 1: None + Some(x) - first write populates the field
+        let created: BTreeMap<_, _> = [(External, descriptor(0)), (Internal, descriptor(1))].into();
+        let created_changeset = || ChangeSet {
+            descriptors: created.clone(),
+            network: Some(Network::Bitcoin),
+            ..ChangeSet::default()
+        };
+
+        // Scenario 1: empty + x - first write populates the field
         let mut change_set = ChangeSet::default();
-        let other_change_set = ChangeSet {
-            descriptor: Some(descriptor.clone()),
-            change_descriptor: Some(change_descriptor.clone()),
-            network: Some(Network::Bitcoin),
-            ..ChangeSet::default()
-        };
-        Merge::merge(&mut change_set, other_change_set);
+        Merge::merge(&mut change_set, created_changeset());
         assert_eq!(
-            change_set.descriptor,
-            Some(descriptor.clone()),
-            "descriptor should be populated from first merge"
+            change_set.descriptors, created,
+            "first merge populates descriptors"
         );
-        assert_eq!(
-            change_set.change_descriptor,
-            Some(change_descriptor.clone()),
-            "change_descriptor should be populated from first merge"
-        );
-        assert_eq!(
-            change_set.network,
-            Some(Network::Bitcoin),
-            "network should be populated from first merge"
-        );
+        assert_eq!(change_set.network, Some(Network::Bitcoin));
 
-        // Scenario 2: Some(x) + None - existing field is unchanged
-        let mut change_set = ChangeSet {
-            descriptor: Some(descriptor.clone()),
-            change_descriptor: Some(change_descriptor.clone()),
-            network: Some(Network::Bitcoin),
-            ..ChangeSet::default()
-        };
+        // Scenario 2: x + empty - existing field is unchanged
+        let mut change_set = created_changeset();
         Merge::merge(&mut change_set, ChangeSet::default());
         assert_eq!(
-            change_set.descriptor,
-            Some(descriptor.clone()),
-            "descriptor must not change when merging empty changeset"
+            change_set.descriptors, created,
+            "empty merge must not clear descriptors"
         );
-        assert_eq!(
-            change_set.change_descriptor,
-            Some(change_descriptor.clone()),
-            "change_descriptor must not change when merging empty changeset"
-        );
-        assert_eq!(
-            change_set.network,
-            Some(Network::Bitcoin),
-            "network must not change when merging empty changeset"
-        );
+        assert_eq!(change_set.network, Some(Network::Bitcoin));
 
-        // Scenario 3: Some(x) + Some(y) - existing field is unchanged
+        // Scenario 3: x + y - a different value is ignored
+        let mut change_set = created_changeset();
+        Merge::merge(
+            &mut change_set,
+            ChangeSet {
+                descriptors: [(External, descriptor(2)), (Internal, descriptor(3))].into(),
+                network: Some(Network::Regtest),
+                ..ChangeSet::default()
+            },
+        );
+        assert_eq!(
+            change_set.descriptors, created,
+            "descriptors must not be rebound"
+        );
+        assert_eq!(change_set.network, Some(Network::Bitcoin));
+
+        // Scenario 4: a later changeset cannot add a keychain
         let mut change_set = ChangeSet {
-            descriptor: Some(descriptor.clone()),
-            change_descriptor: Some(change_descriptor.clone()),
-            network: Some(Network::Bitcoin),
+            descriptors: [(External, descriptor(0))].into(),
             ..ChangeSet::default()
         };
-        let other_descriptor: Descriptor<DescriptorPublicKey> = DESCRIPTORS[2].parse().unwrap();
-        let other_change_descriptor: Descriptor<DescriptorPublicKey> =
-            DESCRIPTORS[3].parse().unwrap();
-        let other_change_set = ChangeSet {
-            descriptor: Some(other_descriptor),
-            change_descriptor: Some(other_change_descriptor),
-            network: Some(Network::Regtest),
+        Merge::merge(
+            &mut change_set,
+            ChangeSet {
+                descriptors: [(External, descriptor(0)), (Internal, descriptor(1))].into(),
+                ..ChangeSet::default()
+            },
+        );
+        assert_eq!(
+            change_set.descriptors,
+            [(External, descriptor(0))].into(),
+            "no keychain may be added after creation"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "descriptors must never change")]
+    fn merge_adding_a_keychain_panics_in_debug() {
+        use crate::KeychainKind::{External, Internal};
+
+        let mut change_set = ChangeSet {
+            descriptors: [(External, descriptor(0))].into(),
             ..ChangeSet::default()
         };
-        assert_ne!(change_set, other_change_set);
-        Merge::merge(&mut change_set, other_change_set);
+        Merge::merge(
+            &mut change_set,
+            ChangeSet {
+                descriptors: [(Internal, descriptor(1))].into(),
+                ..ChangeSet::default()
+            },
+        );
+    }
+
+    #[cfg(feature = "rusqlite")]
+    #[test]
+    fn sqlite_never_adds_keychains_after_the_first_write() {
+        use crate::KeychainKind::{External, Internal};
+        use chain::rusqlite::Connection;
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        let db_tx = conn.transaction().unwrap();
+        ChangeSet::<crate::KeychainKind>::init_sqlite_tables(&db_tx).unwrap();
+
+        let created: BTreeMap<_, _> = [(External, descriptor(0))].into();
+        ChangeSet {
+            descriptors: created.clone(),
+            ..ChangeSet::default()
+        }
+        .persist_to_sqlite(&db_tx)
+        .unwrap();
+        ChangeSet {
+            descriptors: [(Internal, descriptor(1))].into(),
+            ..ChangeSet::default()
+        }
+        .persist_to_sqlite(&db_tx)
+        .unwrap();
+
+        let loaded = ChangeSet::<crate::KeychainKind>::from_sqlite(&db_tx).unwrap();
         assert_eq!(
-            change_set.descriptor,
-            Some(descriptor),
-            "descriptor must not change when merging other value"
+            loaded.descriptors, created,
+            "the stored keychain set is fixed by the first write"
+        );
+    }
+
+    #[cfg(feature = "rusqlite")]
+    #[test]
+    fn reads_descriptors_from_a_legacy_v0_database() {
+        use crate::KeychainKind;
+        use bitcoin::Network;
+        use chain::rusqlite::{Connection, named_params};
+
+        const EXTERNAL: &str = "wpkh([41f2aed0/84h/1h/0h]tpubDDFSdQWw75hk1ewbwnNpPp5DvXFRKt68ioPoyJDY752cNHKkFxPWqkqCyCf4hxrEfpuxh46QisehL3m8Bi6MsAv394QVLopwbtfvryFQNUH/0/*)";
+        const INTERNAL: &str = "wpkh([41f2aed0/84h/1h/0h]tpubDDFSdQWw75hk1ewbwnNpPp5DvXFRKt68ioPoyJDY752cNHKkFxPWqkqCyCf4hxrEfpuxh46QisehL3m8Bi6MsAv394QVLopwbtfvryFQNUH/1/*)";
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        let db_tx = conn.transaction().unwrap();
+        ChangeSet::<KeychainKind>::init_sqlite_tables(&db_tx).unwrap();
+
+        // Simulate a wallet written before schema v2: descriptors live in the columns on the
+        // single wallet row, and the per-keychain table is empty.
+        let external: Descriptor<DescriptorPublicKey> = EXTERNAL.parse().unwrap();
+        let internal: Descriptor<DescriptorPublicKey> = INTERNAL.parse().unwrap();
+        db_tx
+            .execute(
+                &format!(
+                    "INSERT INTO {}(id, descriptor, change_descriptor, network) \
+                     VALUES(:id, :descriptor, :change_descriptor, :network)",
+                    ChangeSet::<KeychainKind>::WALLET_TABLE_NAME
+                ),
+                named_params! {
+                    ":id": 0,
+                    ":descriptor": chain::Impl(external.clone()),
+                    ":change_descriptor": chain::Impl(internal.clone()),
+                    ":network": chain::Impl(Network::Testnet),
+                },
+            )
+            .unwrap();
+
+        let mut changeset = ChangeSet::<KeychainKind>::from_sqlite(&db_tx).unwrap();
+        // Nothing in the v2 table yet.
+        assert!(changeset.descriptors.is_empty());
+        assert_eq!(changeset.network, Some(Network::Testnet));
+
+        ChangeSet::<KeychainKind>::read_legacy_descriptors(&db_tx, &mut changeset).unwrap();
+
+        assert_eq!(
+            changeset.descriptors.get(&KeychainKind::External),
+            Some(&external),
+            "legacy `descriptor` column must map to the external keychain"
         );
         assert_eq!(
-            change_set.change_descriptor,
-            Some(change_descriptor),
-            "change_descriptor must not change when merging other value"
+            changeset.descriptors.get(&KeychainKind::Internal),
+            Some(&internal),
+            "legacy `change_descriptor` column must map to the internal keychain"
         );
+    }
+
+    #[cfg(feature = "rusqlite")]
+    #[test]
+    fn legacy_read_never_overwrites_v2_descriptors() {
+        use crate::KeychainKind;
+        use chain::rusqlite::{Connection, named_params};
+
+        const V2_DESC: &str = "wpkh([41f2aed0/84h/1h/0h]tpubDDFSdQWw75hk1ewbwnNpPp5DvXFRKt68ioPoyJDY752cNHKkFxPWqkqCyCf4hxrEfpuxh46QisehL3m8Bi6MsAv394QVLopwbtfvryFQNUH/0/*)";
+        const LEGACY_DESC: &str = "wpkh([41f2aed0/84h/1h/0h]tpubDDFSdQWw75hk1ewbwnNpPp5DvXFRKt68ioPoyJDY752cNHKkFxPWqkqCyCf4hxrEfpuxh46QisehL3m8Bi6MsAv394QVLopwbtfvryFQNUH/1/*)";
+
+        let mut conn = Connection::open_in_memory().unwrap();
+        let db_tx = conn.transaction().unwrap();
+        ChangeSet::<KeychainKind>::init_sqlite_tables(&db_tx).unwrap();
+
+        let v2: Descriptor<DescriptorPublicKey> = V2_DESC.parse().unwrap();
+        let legacy: Descriptor<DescriptorPublicKey> = LEGACY_DESC.parse().unwrap();
+
+        // A stale legacy column alongside an authoritative v2 row for the same keychain.
+        db_tx
+            .execute(
+                &format!(
+                    "INSERT INTO {}(id, descriptor) VALUES(:id, :descriptor)",
+                    ChangeSet::<KeychainKind>::WALLET_TABLE_NAME
+                ),
+                named_params! { ":id": 0, ":descriptor": chain::Impl(legacy) },
+            )
+            .unwrap();
+
+        let mut changeset = ChangeSet::<KeychainKind>::default();
+        changeset
+            .descriptors
+            .insert(KeychainKind::External, v2.clone());
+
+        ChangeSet::<KeychainKind>::read_legacy_descriptors(&db_tx, &mut changeset).unwrap();
+
         assert_eq!(
-            change_set.network,
-            Some(Network::Bitcoin),
-            "network must not change when merging other value"
+            changeset.descriptors.get(&KeychainKind::External),
+            Some(&v2),
+            "schema v2 is authoritative; a legacy column must not overwrite it"
         );
     }
 }
