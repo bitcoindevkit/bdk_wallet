@@ -512,6 +512,7 @@ impl Condition {
 
 /// Errors that can happen while extracting and manipulating policies
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PolicyError {
     /// Not enough items are selected to satisfy a [`SatisfiableItem::Thresh`] or a
     /// [`SatisfiableItem::Multisig`]

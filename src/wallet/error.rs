@@ -29,6 +29,7 @@ use core::fmt;
 /// [`Wallet`]: crate::wallet::Wallet
 /// [`ChangeSet`]: crate::wallet::ChangeSet
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub enum LoadError {
     /// There was a problem with the passed-in descriptor(s).
     Descriptor(crate::descriptor::DescriptorError),
@@ -62,6 +63,7 @@ impl core::error::Error for LoadError {}
 ///
 /// [`LoadParams`]: crate::wallet::LoadParams
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub enum LoadMismatch {
     /// Network does not match.
     Network {
@@ -135,6 +137,7 @@ impl From<LoadMismatch> for LoadError {
 
 /// Errors returned by miniscript when updating inconsistent PSBTs
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum MiniscriptPsbtError {
     /// Descriptor key conversion error
     Conversion(miniscript::descriptor::ConversionError),
@@ -326,6 +329,7 @@ impl core::error::Error for CreateTxError {}
 /// Error returned from [`Wallet::build_fee_bump`]
 ///
 /// [`Wallet::build_fee_bump`]: super::Wallet::build_fee_bump
+#[non_exhaustive]
 pub enum BuildFeeBumpError {
     /// Happens when trying to spend an UTXO that is not in the internal database
     UnknownUtxo(OutPoint),
