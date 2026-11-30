@@ -301,6 +301,7 @@ impl WalletPersister for bdk_chain::rusqlite::Connection {
 /// Error for [`bdk_file_store`]'s implementation of [`WalletPersister`].
 #[cfg(feature = "file_store")]
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum FileStoreError {
     /// Error when loading from the store.
     Load(bdk_file_store::StoreErrorWithDump<ChangeSet>),
@@ -340,6 +341,7 @@ impl WalletPersister for bdk_file_store::Store<ChangeSet> {
 
 /// Error type for [`PersistedWallet::load`].
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub enum LoadWithPersistError<E> {
     /// Error from persistence.
     Persist(E),
@@ -360,6 +362,7 @@ impl<E: fmt::Debug + fmt::Display> error::Error for LoadWithPersistError<E> {}
 
 /// Error type for [`PersistedWallet::create`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum CreateWithPersistError<E> {
     /// Error from persistence.
     Persist(E),

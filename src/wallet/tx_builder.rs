@@ -899,6 +899,7 @@ impl<Cs: CoinSelectionAlgorithm> TxBuilder<'_, Cs> {
 
 #[derive(Debug)]
 /// Error returned from [`TxBuilder::add_utxo`] and [`TxBuilder::add_utxos`]
+#[non_exhaustive]
 pub enum AddUtxoError {
     /// Happens when trying to spend an UTXO that is not in the internal database
     UnknownUtxo(OutPoint),
@@ -920,6 +921,7 @@ impl core::error::Error for AddUtxoError {}
 
 #[derive(Debug)]
 /// Error returned from [`TxBuilder::add_foreign_utxo`].
+#[non_exhaustive]
 pub enum AddForeignUtxoError {
     /// Foreign utxo outpoint txid does not match PSBT input txid
     InvalidTxid {
