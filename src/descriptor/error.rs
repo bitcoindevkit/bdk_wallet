@@ -14,6 +14,7 @@ use core::fmt;
 
 /// Errors related to the parsing and usage of descriptors
 #[derive(Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     /// Invalid HD Key path, such as having a wildcard but a length != 1
     InvalidHdKeyPath,

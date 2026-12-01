@@ -36,6 +36,7 @@ pub struct PreV1WalletKeychain {
 
 /// Errors thrown when migrating from a pre-v1.0.0 BDK database.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PreV1MigrationError {
     /// A SQLite error
     RusqliteError(rusqlite::Error),

@@ -142,6 +142,7 @@ impl From<Fingerprint> for SignerId {
 
 /// Signing error
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SignerError {
     /// The private key is missing for the required public key
     MissingKey,
