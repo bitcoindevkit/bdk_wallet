@@ -211,6 +211,9 @@ pub enum CreateTxError {
         /// Standardness weight limit that was exceeded.
         limit: Weight,
     },
+    /// Arithmetic overflow while calculating recipient amounts or fees, or their
+    /// combined amount exceeds `Amount::MAX_MONEY`.
+    AmountOverflow,
     /// There was an error with coin selection
     CoinSelection(coin_selection::InsufficientFunds),
     /// Cannot build a tx without recipients
@@ -285,6 +288,12 @@ impl fmt::Display for CreateTxError {
                 write!(
                     f,
                     "Transaction weight {weight} exceeds the standardness limit of {limit}"
+                )
+            }
+            CreateTxError::AmountOverflow => {
+                write!(
+                    f,
+                    "Recipient amount or fee calculation exceeds the supported range"
                 )
             }
             CreateTxError::CoinSelection(e) => e.fmt(f),
