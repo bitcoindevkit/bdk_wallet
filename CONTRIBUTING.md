@@ -122,6 +122,8 @@ Use `just fmt` (which runs `cargo fmt` with the nightly toolchain pinned in the 
 This is also enforced by the CI.
 All public items must be documented. We adhere to the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/about.html) with respect to documentation.
 
+Following [rust-bitcoin's guidance on error types](https://github.com/rust-bitcoin/rust-bitcoin/blob/master/docs/policy.md#errors), mark new public error enums `#[non_exhaustive]` unless callers need to rely on a fixed set of variants.
+
 The library is written using safe rust. Special consideration must be given to code which proposes an exception to the rule.
 
 All new features require testing. Tests should be unique and self-describing. If a test is in development or is broken or no longer useful, then a reason should be given for adding the `#[ignore]` attribute.
