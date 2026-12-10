@@ -7,6 +7,82 @@ This file is updated automatically by [release-plz](https://release-plz.dev) fro
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0-alpha.0](https://github.com/bitcoindevkit/bdk_wallet/compare/wallet-3.2.1...wallet-4.0.0-alpha.0) - 2026-12-10
+
+### Added
+
+- *(wallet)* add TxBuilder::set_condition
+- *(persist_test_utils)* Add async suite to test AsyncWalletPersister
+
+### Fixed
+
+- *(wallet)* [**breaking**] avoid overflow panics in create_tx
+- *(wallet)* avoid overcounting foreign input weight in build_fee_bump
+- *(ci)* accept SSH-signed commits in signature check
+- *(wallet)* filter uneconomical inputs from BnB fallback
+- *(wallet)* sign mixed taproot and non-taproot inputs
+- *(wallet)* map keychain in mark_used and unmark_used
+- *(wallet)* correct foreign prevout handling
+- *(wallet)* check timelocks against the PSBT in finalize_psbt
+- *(signer)* validate wildcard derivation paths
+- *(ci)* remove yoke-derive pin for MSRV
+- *(ci)* pin yoke-derive to 0.8.2 for MSRV
+
+### Other
+
+- Merge commit 'refs/pull/667/head' of github.com:bitcoindevkit/bdk_wallet
+- Merge commit 'refs/pull/658/head' of github.com:bitcoindevkit/bdk_wallet
+- Merge pull request #614 from oleonardolima/chore/ignore-examples-on-cargo-audit
+- Merge commit 'refs/pull/575/head' of github.com:bitcoindevkit/bdk_wallet
+- [**breaking**] mark public error enums as non-exhaustive
+- *(examples)* demonstrate checks replacing SignOptions defaults
+- *(wallet)* [**breaking**] remove the signer module
+- *(descriptor)* [**breaking**] remove the policy module
+- *(wallet)* [**breaking**] remove wallet-owned signers and keymaps
+- *(wallet)* [**breaking**] derive timelocks from the descriptor and remove policy paths
+- *(descriptor)* move Condition into tx_builder
+- pin action and restrict app token permissions
+- fix CHANGELOG to match updated release tags, add wallet-3.2.0
+- update release process for release-plz
+- bump setup-rust-toolchain action to v2
+- add release-plz workflow
+- configure release-plz for the bdk_wallet crate
+- Merge bitcoindevkit/bdk_wallet#622: docs(wallet): add documentation for the default CoinSelectionAlgorithm used by TxBuilder
+- apply rustfmt after upgrade to nightly-2026-10-27
+- pin rustfmt to nightly-2026-10-27 in CI and justfile
+- address clippy warnings for rust 1.100.0
+- bump rust-toolchain to 1.100.0
+- *(wasm)* use the runner's clang for the wasm32 check
+- *(wallet)* sign mixed taproot and non-taproot inputs
+- Merge bitcoindevkit/bdk_wallet#423: fix(wallet): correct foreign prevout handling
+- Merge bitcoindevkit/bdk_wallet#569: fix(signer): validate wildcard derivation paths
+- fix command order for importing GPG key
+- *(wallet)* document the default SelectionStrategy used by create_psbt
+- *(wallet)* check foreign prevout handling
+- *(wallet)* remove After and Older
+- *(wallet)* deprecate SignOptions::assume_height
+- *(wallet)* cover timelocks in finalize_psbt and extract_policy
+- *(wallet)* add documentation for the default CoinSelectionAlgorithm used by TxBuilder
+- *(signer)* cover wildcard hardness validation
+- *(psbt)* sign with account-level xprv via `KeyMapWrapper`
+- bump miniscript to 12.3.8
+- Merge bitcoindevkit/bdk_wallet#615: docs(wallet): run the `build_fee_bump` doctest
+- *(wallet)* run the `build_fee_bump` doctest
+- *(deps)* bump actions/checkout from 6 to 7
+- *(ci)* ignore example-only advisories in cargo audit
+- bump to 4.0.0-alpha.0
+- Bump bip39 to 3.0.0
+- update CODEOWNERS
+- *(fix)* fix spelling of consensus in CONTRIBUTING.md
+- add maintainers section to CONTRIBUTING.md
+- Merge bitcoindevkit/bdk_wallet#505: Deprecate wallet-owned signing APIs
+- *(wallet)* wallet-owned signer and policy APIs
+- *(wallet)* migrate signing to caller-owned keys
+- Merge bitcoindevkit/bdk_wallet#496: chore(ci): add signed commits check to integration
+- *(doc)* add GH security advisory link on SECURITY.md
+- *(ci)* add signed commits check to integration
+- *(persist_test_utils)* [**breaking**] Refactor WalletPersister suite + update deps
+
 ## [wallet-3.2.0]
 
 ### Added
