@@ -35,8 +35,7 @@ use bdk_chain::{
 };
 use bitcoin::{
     Address, Amount, Block, FeeRate, Network, NetworkKind, OutPoint, Psbt, ScriptBuf, Sequence,
-    SignedAmount, Transaction, TxOut, Txid, Weight, Witness, absolute,
-    consensus::encode::serialize,
+    SignedAmount, Transaction, TxOut, Txid, Witness, absolute,
     constants::genesis_block,
     psbt,
     secp256k1::Secp256k1,
@@ -1594,10 +1593,8 @@ impl Wallet {
                             return Err(BuildFeeBumpError::TransactionNotFound(outpoint.txid));
                         }
                         Ok(WeightedUtxo {
-                            satisfaction_weight: Weight::from_wu_usize(
-                                serialize(&txin.script_sig).len() * 4
-                                    + serialize(&txin.witness).len(),
-                            ),
+                            satisfaction_weight: txin.segwit_weight()
+                                - bitcoin::TxIn::default().segwit_weight(),
                             utxo: Utxo::Foreign {
                                 outpoint,
                                 sequence: txin.sequence,

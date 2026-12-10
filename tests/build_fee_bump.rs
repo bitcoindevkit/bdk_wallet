@@ -1052,3 +1052,79 @@ fn test_bump_fee_pay_to_anchor_foreign_utxo() {
     let tx = &psbt.unsigned_tx;
     assert!(tx.input.iter().any(|txin| txin.previous_output == outpoint));
 }
+
+/// A fee bump charges a foreign input for the weight it had in the transaction being replaced.
+#[test]
+fn test_bump_fee_foreign_utxo_weight() {
+    // Stand-ins for a signature, a public key and a redeem script of the sizes that
+    // `max_weight_to_satisfy` assumes.
+    let sig = [0u8; 72];
+    let pk = [0u8; 33];
+    let redeem_script = [0u8; 22];
+    let witness = bitcoin::Witness::from_slice(&[&sig[..], &pk[..]]);
+    let key = "cVbZ8ovhye9AoAHFsqobCf7LxbXDAECy9Kb8TZdfsDYMZGBUyCnm";
+    let cases = [
+        (format!("wpkh({key})"), ScriptBuf::new(), witness.clone()),
+        (
+            format!("sh(wpkh({key}))"),
+            ScriptBuf::builder().push_slice(redeem_script).into_script(),
+            witness,
+        ),
+        (
+            format!("pkh({key})"),
+            ScriptBuf::builder()
+                .push_slice(sig)
+                .push_slice(pk)
+                .into_script(),
+            bitcoin::Witness::new(),
+        ),
+    ];
+
+    for (descriptor, script_sig, witness) in cases {
+        let (mut wallet, _) = get_funded_wallet_wpkh();
+        let (foreign_wallet, parent_txid) = get_funded_wallet_single(&descriptor);
+        let utxo = foreign_wallet.list_unspent().next().unwrap();
+        let parent = foreign_wallet.get_tx(parent_txid).unwrap().tx_node.tx;
+        let satisfaction_weight = foreign_wallet
+            .public_descriptor(KeychainKind::External)
+            .max_weight_to_satisfy()
+            .unwrap();
+        insert_tx(&mut wallet, parent.as_ref().clone());
+        let drain_spk = wallet
+            .next_unused_address(KeychainKind::External)
+            .script_pubkey();
+
+        // Fee rates are whole sats per weight unit so that no fee is rounded.
+        let mut tx_builder = wallet.build_tx();
+        tx_builder
+            .add_foreign_utxo_with_sequence(
+                utxo.outpoint,
+                psbt::Input {
+                    non_witness_utxo: Some(parent.as_ref().clone()),
+                    ..Default::default()
+                },
+                satisfaction_weight,
+                Sequence::ENABLE_RBF_NO_LOCKTIME,
+            )
+            .unwrap()
+            .manually_selected_only()
+            .fee_rate(FeeRate::from_sat_per_kwu(1000))
+            .drain_to(drain_spk.clone());
+        let psbt = tx_builder.finish().unwrap();
+        let original_fee = check_fee!(wallet, psbt);
+        let mut tx = psbt.unsigned_tx;
+        tx.input[0].script_sig = script_sig;
+        tx.input[0].witness = witness;
+        let txid = tx.compute_txid();
+        wallet.apply_unconfirmed_txs([(tx, 123456)]);
+
+        // Twice the fee rate on a transaction of the same shape must cost twice the fee.
+        let mut tx_builder = wallet.build_fee_bump(txid).unwrap();
+        tx_builder
+            .set_recipients(vec![])
+            .drain_to(drain_spk)
+            .fee_rate(FeeRate::from_sat_per_kwu(2000));
+        let psbt = tx_builder.finish().unwrap();
+        assert_eq!(check_fee!(wallet, psbt), original_fee * 2, "{descriptor}");
+    }
+}
