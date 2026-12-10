@@ -336,10 +336,7 @@ fn select_sorted_utxos(
             (&mut selected_amount, &mut total_weight),
             |(selected_amount, total_weight), (must_use, weighted_utxo)| {
                 if must_use || **selected_amount < target_amount + fee_rate * **total_weight {
-                    **total_weight += TxIn::default()
-                        .segwit_weight()
-                        .checked_add(weighted_utxo.satisfaction_weight)
-                        .expect("`Weight` addition should not cause an integer overflow");
+                    **total_weight += input_weight(&weighted_utxo);
                     **selected_amount += weighted_utxo.utxo.txout().value;
                     Some(weighted_utxo.utxo)
                 } else {
@@ -379,13 +376,22 @@ struct OutputGroup {
     effective_value: SignedAmount,
 }
 
+/// The weight of spending `weighted_utxo` as an input.
+fn input_weight(weighted_utxo: &WeightedUtxo) -> Weight {
+    TxIn::default()
+        .segwit_weight()
+        .checked_add(weighted_utxo.satisfaction_weight)
+        .expect("`Weight` addition should not cause an integer overflow")
+}
+
+/// The fee for spending `weighted_utxo` as an input at `fee_rate`.
+fn input_fee(weighted_utxo: &WeightedUtxo, fee_rate: FeeRate) -> Amount {
+    fee_rate * input_weight(weighted_utxo)
+}
+
 impl OutputGroup {
     fn new(weighted_utxo: WeightedUtxo, fee_rate: FeeRate) -> Self {
-        let fee = fee_rate
-            * TxIn::default()
-                .segwit_weight()
-                .checked_add(weighted_utxo.satisfaction_weight)
-                .expect("`Weight` addition should not cause an integer overflow");
+        let fee = input_fee(&weighted_utxo, fee_rate);
         let effective_value = weighted_utxo
             .utxo
             .txout()
