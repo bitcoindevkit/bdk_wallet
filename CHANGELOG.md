@@ -7,81 +7,58 @@ This file is updated automatically by [release-plz](https://release-plz.dev) fro
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.0-alpha.0](https://github.com/bitcoindevkit/bdk_wallet/compare/wallet-3.2.1...wallet-4.0.0-alpha.0) - 2026-12-10
+## [4.0.0-alpha.0](https://github.com/bitcoindevkit/bdk_wallet/compare/wallet-3.2.1...wallet-4.0.0-alpha.0)
 
 ### Added
 
-- *(wallet)* add TxBuilder::set_condition
-- *(persist_test_utils)* Add async suite to test AsyncWalletPersister
+- Add `persist_wallet_changeset_async`, `persist_keychains_async`, and `persist_network_async` to `persist_test_utils` for testing `AsyncWalletPersister` implementations ([#518](https://github.com/bitcoindevkit/bdk_wallet/pull/518))
+
+### Changed
+
+- **Breaking:** `Wallet` no longer holds signers or keymaps and only keeps public descriptors; secret keys in descriptors passed to `Wallet::create`, `Wallet::load`, or `LoadParams::descriptor` are discarded. Keep your own `KeyMap` or `Xpriv` and sign with `bitcoin::Psbt::sign` and `Wallet::secp_ctx`, or use an external signer. The prevout and sighash checks previously controlled by `SignOptions::trust_witness_utxo` and `SignOptions::allow_all_sighashes` are now the caller's responsibility; see the `signing_checks` example ([#647](https://github.com/bitcoindevkit/bdk_wallet/pull/647))
+- **Breaking:** `Wallet::finalize_psbt` no longer takes `SignOptions` and now returns `Result<bool, IndexOutOfBoundsError>` ([#647](https://github.com/bitcoindevkit/bdk_wallet/pull/647))
+- **Breaking:** `TxBuilder` now derives CSV / CLTV requirements directly from the wallet's descriptors. `TxBuilder::finish` returns `CreateTxError::SpendingPolicyRequired` when the timelocks depend on the spending path, or when a descriptor cannot be lifted to a policy, unless `TxBuilder::set_condition` is used ([#647](https://github.com/bitcoindevkit/bdk_wallet/pull/647))
+- **Breaking:** Move `Condition` from `descriptor::policy` to `tx_builder` (still re-exported from `descriptor`); `Condition::merge` now returns the new `MixedTimelockUnits` error, and `CreateTxError::Policy` is replaced by `CreateTxError::MixedTimelockUnits` ([#647](https://github.com/bitcoindevkit/bdk_wallet/pull/647))
+- **Breaking:** `TxBuilder::finish` now returns the new `CreateTxError::AmountOverflow` instead of panicking when recipient amounts or fees overflow. Targets above `Amount::MAX_MONEY` also return `AmountOverflow` rather than `CreateTxError::CoinSelection` ([#628](https://github.com/bitcoindevkit/bdk_wallet/pull/628))
+- **Breaking:** Mark public error enums as `#[non_exhaustive]`: `CreateTxError`, `BuildFeeBumpError`, `LoadError`, `LoadMismatch`, `MiniscriptPsbtError`, `LoadWithPersistError`, `CreateWithPersistError`, `FileStoreError`, `PreV1MigrationError`, `AddUtxoError`, `AddForeignUtxoError`, `DescriptorError`, and `KeyError` ([#628](https://github.com/bitcoindevkit/bdk_wallet/pull/628), [#666](https://github.com/bitcoindevkit/bdk_wallet/pull/666))
+- **Breaking:** `Wallet::build_fee_bump` now returns the new `BuildFeeBumpError::InvalidSignature` instead of `BuildFeeBumpError::IrreplaceableTransaction` when the wallet's copy of the transaction spends wallet-owned outputs without valid signatures. `IrreplaceableTransaction` is now only returned when no input signals replace-by-fee ([#674](https://github.com/bitcoindevkit/bdk_wallet/pull/674))
+- **Breaking:** Rework the `persist_test_utils` suite: `persist_wallet_changeset`, `persist_multiple_wallet_changesets`, `persist_network`, and `persist_keychains` now take a closure that constructs the store and return `Result<(), PersistError>` instead of panicking ([#518](https://github.com/bitcoindevkit/bdk_wallet/pull/518))
+- **Breaking:** Bump `bip39` to `3.0.0`; its types are re-exported from `keys::bip39` behind the `keys-bip39` feature ([#567](https://github.com/bitcoindevkit/bdk_wallet/pull/567))
 
 ### Fixed
 
-- *(wallet)* [**breaking**] avoid overflow panics in create_tx
-- *(wallet)* avoid overcounting foreign input weight in build_fee_bump
-- *(ci)* accept SSH-signed commits in signature check
-- *(wallet)* filter uneconomical inputs from BnB fallback
-- *(wallet)* sign mixed taproot and non-taproot inputs
-- *(wallet)* map keychain in mark_used and unmark_used
-- *(wallet)* correct foreign prevout handling
-- *(wallet)* check timelocks against the PSBT in finalize_psbt
-- *(signer)* validate wildcard derivation paths
-- *(ci)* remove yoke-derive pin for MSRV
-- *(ci)* pin yoke-derive to 0.8.2 for MSRV
+- Verify the signatures of wallet-owned inputs before accepting unconfirmed transactions in `Wallet::apply_update` and `Wallet::apply_unconfirmed_txs`, dropping invalid ones and reporting them as `WalletEvent::TxRejected` with a `TxRejectedReason`, and refuse to bump or replace them in `Wallet::build_fee_bump` and `Wallet::replace_by_fee` with `BuildFeeBumpError::InvalidSignature` or `ReplaceByFeeError::InvalidSignature`. This protects against forged transactions from a malicious chain source. Taproot spends with foreign inputs require those prevouts to be verifiable unless signed with `SIGHASH_ANYONECANPAY`; Electrum users should sync with `fetch_prev_txouts = true`. Forward port of the fix released in 3.2.1, see ([#660](https://github.com/bitcoindevkit/bdk_wallet/pull/660), [#674](https://github.com/bitcoindevkit/bdk_wallet/pull/674))
+- Fix `Wallet::finalize_psbt` finalizing inputs through an `after` / `older` branch when the PSBT's `nLockTime` or `nSequence` does not enforce the timelock, and a panic when finalizing unconfirmed inputs with a relative timelock ([#582](https://github.com/bitcoindevkit/bdk_wallet/pull/582))
+- Fix `BranchAndBoundCoinSelection` passing optional UTXOs with non-positive effective value to its fallback algorithm, which could cause excess fees or a false `InsufficientFunds` error ([#575](https://github.com/bitcoindevkit/bdk_wallet/pull/575))
+- Fix `Wallet::build_fee_bump` overestimating the satisfaction weight of each foreign input by 5 WU ([#667](https://github.com/bitcoindevkit/bdk_wallet/pull/667))
 
-### Other
+### Removed
 
-- Merge commit 'refs/pull/667/head' of github.com:bitcoindevkit/bdk_wallet
-- Merge commit 'refs/pull/658/head' of github.com:bitcoindevkit/bdk_wallet
-- Merge pull request #614 from oleonardolima/chore/ignore-examples-on-cargo-audit
-- Merge commit 'refs/pull/575/head' of github.com:bitcoindevkit/bdk_wallet
-- [**breaking**] mark public error enums as non-exhaustive
-- *(examples)* demonstrate checks replacing SignOptions defaults
-- *(wallet)* [**breaking**] remove the signer module
-- *(descriptor)* [**breaking**] remove the policy module
-- *(wallet)* [**breaking**] remove wallet-owned signers and keymaps
-- *(wallet)* [**breaking**] derive timelocks from the descriptor and remove policy paths
-- *(descriptor)* move Condition into tx_builder
-- pin action and restrict app token permissions
-- fix CHANGELOG to match updated release tags, add wallet-3.2.0
-- update release process for release-plz
-- bump setup-rust-toolchain action to v2
-- add release-plz workflow
-- configure release-plz for the bdk_wallet crate
-- Merge bitcoindevkit/bdk_wallet#622: docs(wallet): add documentation for the default CoinSelectionAlgorithm used by TxBuilder
-- apply rustfmt after upgrade to nightly-2026-10-27
-- pin rustfmt to nightly-2026-10-27 in CI and justfile
-- address clippy warnings for rust 1.100.0
-- bump rust-toolchain to 1.100.0
-- *(wasm)* use the runner's clang for the wasm32 check
-- *(wallet)* sign mixed taproot and non-taproot inputs
-- Merge bitcoindevkit/bdk_wallet#423: fix(wallet): correct foreign prevout handling
-- Merge bitcoindevkit/bdk_wallet#569: fix(signer): validate wildcard derivation paths
-- fix command order for importing GPG key
-- *(wallet)* document the default SelectionStrategy used by create_psbt
-- *(wallet)* check foreign prevout handling
-- *(wallet)* remove After and Older
-- *(wallet)* deprecate SignOptions::assume_height
-- *(wallet)* cover timelocks in finalize_psbt and extract_policy
-- *(wallet)* add documentation for the default CoinSelectionAlgorithm used by TxBuilder
-- *(signer)* cover wildcard hardness validation
-- *(psbt)* sign with account-level xprv via `KeyMapWrapper`
-- bump miniscript to 12.3.8
-- Merge bitcoindevkit/bdk_wallet#615: docs(wallet): run the `build_fee_bump` doctest
-- *(wallet)* run the `build_fee_bump` doctest
-- *(deps)* bump actions/checkout from 6 to 7
-- *(ci)* ignore example-only advisories in cargo audit
-- bump to 4.0.0-alpha.0
-- Bump bip39 to 3.0.0
-- update CODEOWNERS
-- *(fix)* fix spelling of consensus in CONTRIBUTING.md
-- add maintainers section to CONTRIBUTING.md
-- Merge bitcoindevkit/bdk_wallet#505: Deprecate wallet-owned signing APIs
-- *(wallet)* wallet-owned signer and policy APIs
-- *(wallet)* migrate signing to caller-owned keys
-- Merge bitcoindevkit/bdk_wallet#496: chore(ci): add signed commits check to integration
-- *(doc)* add GH security advisory link on SECURITY.md
-- *(ci)* add signed commits check to integration
-- *(persist_test_utils)* [**breaking**] Refactor WalletPersister suite + update deps
+- **Breaking:** Remove the `signer` module, including `SignOptions`, `SignersContainer`, `SignerError`, and `TransactionSigner` ([#647](https://github.com/bitcoindevkit/bdk_wallet/pull/647))
+- **Breaking:** Remove the `descriptor::policy` module, the `ExtractPolicy` trait, and `DescriptorError::Policy` ([#647](https://github.com/bitcoindevkit/bdk_wallet/pull/647))
+- **Breaking:** Remove `Wallet::{sign, sign_with_signers, add_signer, set_keymap, set_keymaps, get_signers, policies}`, `CreateParams::keymap`, `LoadParams::{keymap, extract_keys}`, and `TxBuilder::policy_path` ([#647](https://github.com/bitcoindevkit/bdk_wallet/pull/647))
+- **Breaking:** Remove `persist_test_utils::persist_single_keychain`; `persist_keychains` now covers the single-keychain case ([#518](https://github.com/bitcoindevkit/bdk_wallet/pull/518))
+- Remove the optional `anyhow` and `tempfile` dependencies from the `test-utils` feature ([#518](https://github.com/bitcoindevkit/bdk_wallet/pull/518))
+
+## [3.2.1](https://github.com/bitcoindevkit/bdk_wallet/compare/wallet-3.2.0...wallet-3.2.1)
+
+### Added
+
+- Add `WalletEvent::TxRejected` and `TxRejectedReason` to report unconfirmed transactions that were not applied because their wallet-owned inputs failed signature verification [#660](https://github.com/bitcoindevkit/bdk_wallet/pull/660)
+
+### Changed
+
+- Raise the `miniscript` dependency to `12.3.8`, fixing `KeyMapWrapper` signing with account-level xprvs [#620](https://github.com/bitcoindevkit/bdk_wallet/pull/620)
+
+### Fixed
+
+- Verify the signatures of wallet-owned inputs before accepting unconfirmed transactions in `Wallet::apply_update` and `Wallet::apply_unconfirmed_txs`, dropping invalid ones, and refuse to bump or replace them in `Wallet::build_fee_bump` and `Wallet::replace_by_fee` with `BuildFeeBumpError::IrreplaceableTransaction` or `ReplaceByFeeError::InvalidSignature`. This protects against forged transactions from a malicious chain source. Taproot spends with foreign inputs require those prevouts to be verifiable unless signed with `SIGHASH_ANYONECANPAY`; Electrum users should sync with `fetch_prev_txouts = true` [#660](https://github.com/bitcoindevkit/bdk_wallet/pull/660)
+- Fix `Wallet::mark_used` and `Wallet::unmark_used` doing nothing on single-descriptor wallets when passed `KeychainKind::Internal` [#648](https://github.com/bitcoindevkit/bdk_wallet/pull/648)
+- Fix signing PSBTs that mix taproot and non-taproot inputs: taproot amounts are verified against the parent transaction stored in the wallet, and input amounts are verified when `SIGHASH_ANYONECANPAY` is used [#643](https://github.com/bitcoindevkit/bdk_wallet/pull/643)
+- Fix `Wallet::build_fee_bump` panicking when a legacy foreign input's parent transaction is unknown; it now returns `BuildFeeBumpError::TransactionNotFound` [#636](https://github.com/bitcoindevkit/bdk_wallet/pull/636)
+- Fix `TxBuilder::add_foreign_utxo` to overwrite `witness_utxo` with the prevout from `non_witness_utxo`, and fail signing with `SignerError::InvalidNonWitnessUtxo` when the two disagree [#636](https://github.com/bitcoindevkit/bdk_wallet/pull/636)
+- Validate the hardenedness of wildcard derivation steps when signing with an xprv signer [#629](https://github.com/bitcoindevkit/bdk_wallet/pull/629)
+- Reject a missing taproot `witness_utxo` before signing, instead of returning an error after earlier inputs were already signed [#651](https://github.com/bitcoindevkit/bdk_wallet/pull/651)
 
 ## [wallet-3.2.0]
 
@@ -1445,7 +1422,7 @@ final transaction is created by calling `finish` on the builder.
 #### Security
 - Use dirs-next instead of dirs since the latter is unmaintained
 
-## [0.1.0-beta.1] - 2020-09-08
+## [0.1.0-beta.1]
 
 ### Blockchain
 #### Added
