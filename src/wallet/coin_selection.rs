@@ -231,6 +231,10 @@ pub trait CoinSelectionAlgorithm: core::fmt::Debug {
 ///
 /// This coin selection algorithm sorts the available UTXOs by value and then picks them starting
 /// from the largest ones until the required amount is reached.
+///
+/// Optional UTXOs with non-positive effective value, i.e. whose spending fee at the requested fee
+/// rate is at least their value, are never selected. Required UTXOs are always included,
+/// regardless of effective value.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LargestFirstCoinSelection;
 
@@ -263,6 +267,10 @@ impl CoinSelectionAlgorithm for LargestFirstCoinSelection {
 ///
 /// This coin selection algorithm sorts the available UTXOs by blockheight and then picks them
 /// starting from the oldest ones until the required amount is reached.
+///
+/// Optional UTXOs with non-positive effective value, i.e. whose spending fee at the requested fee
+/// rate is at least their value, are never selected. Required UTXOs are always included,
+/// regardless of effective value.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OldestFirstCoinSelection;
 
@@ -332,6 +340,11 @@ fn select_sorted_utxos(
     let mut selected_amount = Amount::ZERO;
     let mut total_weight = Weight::ZERO;
     let selected = utxos
+        // Skip optional UTXOs that cost at least as much to spend as they are worth: selecting
+        // them only raises the fee and can turn a feasible selection into `InsufficientFunds`.
+        .filter(|(must_use, weighted_utxo)| {
+            *must_use || weighted_utxo.utxo.txout().value > input_fee(weighted_utxo, fee_rate)
+        })
         .scan(
             (&mut selected_amount, &mut total_weight),
             |(selected_amount, total_weight), (must_use, weighted_utxo)| {
@@ -688,6 +701,10 @@ impl<Cs> BranchAndBoundCoinSelection<Cs> {
 }
 
 /// Pull UTXOs at random until we have enough to meet the target.
+///
+/// Optional UTXOs with non-positive effective value, i.e. whose spending fee at the requested fee
+/// rate is at least their value, are never selected. Required UTXOs are always included,
+/// regardless of effective value.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SingleRandomDraw;
 
@@ -1356,8 +1373,9 @@ mod test {
             &mut rng,
         );
 
+        // The 10 sat UTXO costs 68 sat to spend, so it is skipped: only two inputs are counted.
         assert!(matches!(result, Err(InsufficientFunds {needed, available})
-                if needed == Amount::from_sat(300_254) && available == Amount::from_sat(300_010)));
+                if needed == Amount::from_sat(300_186) && available == Amount::from_sat(300_000)));
     }
 
     #[test]
@@ -1768,6 +1786,116 @@ mod test {
         let small = confirmed_utxo(Amount::from_sat(681), 0, 1, 0);
         let large = confirmed_utxo(Amount::from_sat(50_000), 1, 2, 0);
         let result = BranchAndBoundCoinSelection::new(31, OldestFirstCoinSelection)
+            .coin_select(
+                vec![],
+                vec![small.clone(), large.clone()],
+                FeeRate::from_sat_per_vb_u32(10),
+                Amount::from_sat(30_000),
+                &ScriptBuf::new(),
+                &mut thread_rng(),
+            )
+            .unwrap();
+        assert_eq!(result.selected, vec![small.utxo, large.utxo]);
+        assert_eq!(result.fee_amount, Amount::from_sat(1_360));
+    }
+
+    /// Asserts that `algorithm` skips optional UTXOs with non-positive effective value.
+    ///
+    /// Each P2WPKH input costs 680 sat at 10 sat/vB. The uneconomical UTXO is the oldest one, so
+    /// `OldestFirstCoinSelection` would pick it first if it were not skipped.
+    fn assert_skips_non_positive_effective_value<Cs: CoinSelectionAlgorithm>(
+        algorithm: Cs,
+        rng: &mut impl RngCore,
+    ) {
+        let economical = confirmed_utxo(Amount::from_sat(50_000), 2, 2, 0);
+        for value in [300, 680] {
+            for target in [30_000, 49_000] {
+                let uneconomical = confirmed_utxo(Amount::from_sat(value), 1, 1, 0);
+                let result = algorithm
+                    .coin_select(
+                        vec![],
+                        vec![uneconomical, economical.clone()],
+                        FeeRate::from_sat_per_vb_u32(10),
+                        Amount::from_sat(target),
+                        &ScriptBuf::new(),
+                        rng,
+                    )
+                    .unwrap();
+                assert_eq!(result.selected, vec![economical.utxo.clone()]);
+                assert_eq!(result.fee_amount, Amount::from_sat(680));
+            }
+        }
+    }
+
+    #[test]
+    fn test_oldest_first_excludes_non_positive_effective_value() {
+        assert_skips_non_positive_effective_value(OldestFirstCoinSelection, &mut thread_rng());
+    }
+
+    #[test]
+    fn test_largest_first_excludes_non_positive_effective_value() {
+        assert_skips_non_positive_effective_value(LargestFirstCoinSelection, &mut thread_rng());
+    }
+
+    #[test]
+    fn test_single_random_draw_excludes_non_positive_effective_value() {
+        // Run with several seeds so that the uneconomical UTXO is drawn first in some of them.
+        for seed in 0..32 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            assert_skips_non_positive_effective_value(SingleRandomDraw, &mut rng);
+        }
+    }
+
+    #[test]
+    fn test_largest_first_excludes_larger_uneconomical_utxo() {
+        // A large satisfaction weight makes this the largest UTXO by value but gives it a negative
+        // effective value: (165 + 800) WU = 241.25 vB, costing 2_413 sat at 10 sat/vB.
+        let mut heavy = confirmed_utxo(Amount::from_sat(2_000), 1, 1, 0);
+        heavy.satisfaction_weight = Weight::from_wu(800);
+        let economical = confirmed_utxo(Amount::from_sat(1_500), 2, 2, 0);
+        let result = LargestFirstCoinSelection
+            .coin_select(
+                vec![],
+                vec![heavy, economical.clone()],
+                FeeRate::from_sat_per_vb_u32(10),
+                Amount::from_sat(500),
+                &ScriptBuf::new(),
+                &mut thread_rng(),
+            )
+            .unwrap();
+        assert_eq!(result.selected, vec![economical.utxo]);
+        assert_eq!(result.fee_amount, Amount::from_sat(680));
+    }
+
+    #[test]
+    fn test_standalone_algorithms_keep_required_negative_effective_value() {
+        fn check<Cs: CoinSelectionAlgorithm>(algorithm: Cs) {
+            let required = confirmed_utxo(Amount::from_sat(300), 0, 1, 0);
+            let optional = confirmed_utxo(Amount::from_sat(50_000), 1, 2, 0);
+            let result = algorithm
+                .coin_select(
+                    vec![required.clone()],
+                    vec![optional.clone()],
+                    FeeRate::from_sat_per_vb_u32(10),
+                    Amount::from_sat(30_000),
+                    &ScriptBuf::new(),
+                    &mut thread_rng(),
+                )
+                .unwrap();
+            assert_eq!(result.selected, vec![required.utxo, optional.utxo]);
+            assert_eq!(result.fee_amount, Amount::from_sat(1_360));
+        }
+        check(OldestFirstCoinSelection);
+        check(LargestFirstCoinSelection);
+        check(SingleRandomDraw);
+    }
+
+    #[test]
+    fn test_oldest_first_keeps_positive_effective_value() {
+        // The oldest input contributes just one sat after its spending fee.
+        let small = confirmed_utxo(Amount::from_sat(681), 0, 1, 0);
+        let large = confirmed_utxo(Amount::from_sat(50_000), 1, 2, 0);
+        let result = OldestFirstCoinSelection
             .coin_select(
                 vec![],
                 vec![small.clone(), large.clone()],
