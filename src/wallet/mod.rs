@@ -35,7 +35,7 @@ use bdk_chain::{
 };
 use bitcoin::{
     Address, Amount, Block, FeeRate, Network, NetworkKind, OutPoint, Psbt, ScriptBuf, Sequence,
-    SignedAmount, Transaction, TxOut, Txid, Witness, absolute,
+    SignedAmount, Transaction, TxOut, Txid, Weight, Witness, absolute,
     constants::genesis_block,
     psbt,
     secp256k1::Secp256k1,
@@ -1257,32 +1257,13 @@ impl Wallet {
             (Some(sequence), _) => sequence,
         };
 
-        let (fee_rate, mut fee_amount) = match params.fee_policy.unwrap_or_default() {
+        // Replacement (BIP125) requirements depend on the final size of the transaction, so they
+        // are checked once coin selection is done, see below.
+        let fee_policy = params.fee_policy.unwrap_or_default();
+        let (fee_rate, mut fee_amount) = match fee_policy {
             //FIXME: see https://github.com/bitcoindevkit/bdk/issues/256
-            FeePolicy::FeeAmount(fee) => {
-                if let Some(previous_fee) = params.bumping_fee {
-                    if fee < previous_fee.absolute {
-                        return Err(CreateTxError::FeeTooLow {
-                            required: previous_fee.absolute,
-                        });
-                    }
-                }
-                (FeeRate::ZERO, fee)
-            }
-            FeePolicy::FeeRate(rate) => {
-                if let Some(previous_fee) = params.bumping_fee {
-                    let required_feerate = FeeRate::from_sat_per_kwu(
-                        previous_fee.rate.to_sat_per_kwu()
-                            + FeeRate::BROADCAST_MIN.to_sat_per_kwu(), // +1 sat/vb
-                    );
-                    if rate < required_feerate {
-                        return Err(CreateTxError::FeeRateTooLow {
-                            required: required_feerate,
-                        });
-                    }
-                }
-                (rate, Amount::ZERO)
-            }
+            FeePolicy::FeeAmount(fee) => (FeeRate::ZERO, fee),
+            FeePolicy::FeeRate(rate) => (rate, Amount::ZERO),
         };
 
         let mut tx = Transaction {
@@ -1362,6 +1343,28 @@ impl Wallet {
             }
         };
 
+        // A replacement is validated against its final size, which is only known once the inputs
+        // are selected. Keep each candidate's satisfaction weight, keeping in mind the segwit
+        // marker/flag and a witness field where applicable
+        let satisfaction_weights: HashMap<OutPoint, (Weight, bool)> = match params.bumping_fee {
+            Some(_) => required_utxos
+                .iter()
+                .chain(&optional_utxos)
+                .map(|wu| {
+                    let is_segwit = match &wu.utxo {
+                        Utxo::Local(local) => self
+                            .public_descriptor(local.keychain)
+                            .desc_type()
+                            .segwit_version()
+                            .is_some(),
+                        Utxo::Foreign { psbt_input, .. } => psbt_input.witness_utxo.is_some(),
+                    };
+                    (wu.utxo.outpoint(), (wu.satisfaction_weight, is_segwit))
+                })
+                .collect(),
+            None => HashMap::new(),
+        };
+
         let coin_selection = coin_selection
             .coin_select(
                 required_utxos,
@@ -1432,6 +1435,72 @@ impl Wallet {
         // Sort inputs/outputs according to the chosen algorithm.
         params.ordering.sort_tx_with_aux_rand(&mut tx, rng);
 
+        if let Some(previous_fee) = params.bumping_fee {
+            // The inputs of `tx` are not signed yet, so add the satisfaction weight of every
+            // selected input to get the weight of the final transaction.
+            // If any selected input is segwit, the whole transaction becomes segwit-formatted:
+            // every input gets a witness field (even an empty one costs 1 wu for its item count),
+            // plus a one-time 2 wu for the segwit marker and flag. A purely-legacy replacement pays
+            // neither.
+            let (satisfaction_weight, any_segwit) = coin_selection.selected.iter().fold(
+                (Weight::ZERO, false),
+                |(w, any_segwit), utxo| match satisfaction_weights.get(&utxo.outpoint()) {
+                    Some(&(sat_w, is_segwit)) => (w + sat_w, any_segwit || is_segwit),
+                    None => (w, any_segwit),
+                },
+            );
+            let weight = tx.weight()
+                + satisfaction_weight
+                + if any_segwit {
+                    Weight::from_wu(2 + coin_selection.selected.len() as u64)
+                } else {
+                    Weight::ZERO
+                };
+
+            // The fee that is really paid, including any dust/excess that is not worth a change
+            // output.
+            let fee = coin_selection
+                .selected_amount()
+                .checked_sub(tx.output.iter().map(|txout| txout.value).sum())
+                .unwrap_or_default();
+
+            // The replacement must pay a higher fee rate than the original (Bitcoin Core compares
+            // rates using the vsize, i.e. the weight rounded up to a multiple of 4)...
+            let feerate_weight = Weight::from_wu(weight.to_wu().next_multiple_of(4));
+            let min_fee_for_rate = previous_fee
+                .min_replacement_rate()
+                .fee_wu(feerate_weight)
+                .ok_or(CreateTxError::AmountOverflow)?;
+            // ...and at least the fee of the original, plus the incremental relay fee for its own
+            // size.
+            let incremental_relay_feerate = params
+                .incremental_relay_feerate
+                .unwrap_or(FeeRate::BROADCAST_MIN);
+            let min_fee_for_relay = incremental_relay_feerate
+                .fee_wu(feerate_weight)
+                .and_then(|fee| previous_fee.absolute.checked_add(fee))
+                .ok_or(CreateTxError::AmountOverflow)?;
+            let required_fee = min_fee_for_rate.max(min_fee_for_relay);
+
+            if fee < required_fee {
+                // Report the minimum for the replacement as it was built, in the unit the caller
+                // used.
+                return Err(match fee_policy {
+                    FeePolicy::FeeAmount(_) => CreateTxError::FeeTooLow {
+                        required: required_fee,
+                    },
+                    FeePolicy::FeeRate(_) => CreateTxError::FeeRateTooLow {
+                        // Coin selection pays `ceil(rate * weight)`, so the lowest rate that
+                        // pays `required_fee` is the smallest `rate` with
+                        // `rate * weight > (required_fee - 1) * 1000`.
+                        required: FeeRate::from_sat_per_kwu(
+                            (required_fee.to_sat() - 1).saturating_mul(1000) / weight.to_wu() + 1,
+                        ),
+                    },
+                });
+            }
+        }
+
         let psbt = self.complete_transaction(tx, coin_selection.selected, params)?;
 
         // Recording changes to the change keychain.
@@ -1452,6 +1521,19 @@ impl Wallet {
     /// Returns an error if the transaction is already confirmed or doesn't explicitly signal
     /// *replace by fee* (RBF). If the transaction can be fee bumped then it returns a [`TxBuilder`]
     /// pre-populated with the inputs and outputs of the original transaction.
+    ///
+    /// The replacement must pay the fee of the original plus the incremental relay fee for its
+    /// own size (see [`TxBuilder::incremental_relay_feerate`]), and a higher fee rate than the
+    /// original.
+    ///
+    /// If the fee set with [`TxBuilder::fee_rate`] or [`TxBuilder::fee_absolute`] is too low,
+    /// [`TxBuilder::finish`] returns [`CreateTxError::FeeRateTooLow`] or
+    /// [`CreateTxError::FeeTooLow`] respectively, with the minimum to retry with. For
+    /// [`CreateTxError::FeeRateTooLow`] retrying with it succeeds, though it can be slightly
+    /// above the minimum, because the fee is rounded up during coin selection. For
+    /// [`CreateTxError::FeeTooLow`] it is the exact minimum for the replacement as it was built;
+    /// if the higher fee makes coin selection add an input, the replacement is larger and the
+    /// retry fails with the new minimum.
     ///
     /// # Foreign inputs
     ///

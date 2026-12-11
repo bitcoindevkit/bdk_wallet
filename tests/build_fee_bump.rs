@@ -15,6 +15,18 @@ use bitcoin::{
 mod common;
 use common::*;
 
+/// The transaction of the `psbt` with a P2WPKH witness of the largest size added to every input:
+/// the weight that coin selection assumes for the replacement once it is signed. It is not a
+/// valid transaction, so only use it for its weight.
+fn fake_signed_tx(psbt: &psbt::Psbt) -> Transaction {
+    let mut tx = psbt.unsigned_tx.clone();
+    for txin in &mut tx.input {
+        txin.witness.push([0x00; P2WPKH_FAKE_SIG_SIZE]);
+        txin.witness.push([0x00; P2WPKH_FAKE_PK_SIZE]);
+    }
+    tx
+}
+
 #[test]
 #[should_panic(expected = "IrreplaceableTransaction")]
 fn test_bump_fee_irreplaceable_tx() {
@@ -64,23 +76,19 @@ fn test_bump_fee_low_fee_rate() {
     let psbt = builder.finish().unwrap();
 
     let tx = sign_and_extract(&wallet, psbt.clone());
-    let feerate = wallet.calculate_fee_rate(&tx).unwrap();
     let txid = tx.compute_txid();
     insert_tx(&mut wallet, tx);
 
-    let mut builder = wallet.build_fee_bump(txid).unwrap();
-    builder.fee_rate(FeeRate::BROADCAST_MIN);
-    let res = builder.finish();
-    assert_matches!(
-        res,
-        Err(CreateTxError::FeeRateTooLow { .. }),
-        "expected FeeRateTooLow error"
-    );
-
-    let required = feerate.to_sat_per_kwu() + 250; // +1 sat/vb
-    let sat_vb = required as f64 / 250.0;
-    let expect = format!("Fee rate too low: required {sat_vb} sat/vb");
-    assert_eq!(res.unwrap_err().to_string(), expect);
+    let mut bump = |feerate: FeeRate| {
+        let mut builder = wallet.build_fee_bump(txid).unwrap();
+        builder.fee_rate(feerate);
+        builder.finish()
+    };
+    let Err(CreateTxError::FeeRateTooLow { required }) = bump(FeeRate::BROADCAST_MIN) else {
+        panic!("expected FeeRateTooLow error");
+    };
+    // Retrying with the reported rate succeeds.
+    assert!(bump(required).is_ok());
 }
 
 #[test]
@@ -117,6 +125,243 @@ fn test_bump_fee_zero_abs() {
     let mut builder = wallet.build_fee_bump(txid).unwrap();
     builder.fee_absolute(Amount::ZERO);
     builder.finish().unwrap();
+}
+
+#[test]
+fn test_bump_fee_absolute_equal() {
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    let mut builder = wallet.build_tx();
+    builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
+    let psbt = builder.finish().unwrap();
+    let fee = check_fee!(wallet, psbt);
+
+    let tx = sign_and_extract(&wallet, psbt.clone());
+    let txid = tx.compute_txid();
+    insert_tx(&mut wallet, tx);
+
+    let mut bump = |fee: Amount| {
+        let mut builder = wallet.build_fee_bump(txid).unwrap();
+        builder.fee_absolute(fee);
+        builder.finish()
+    };
+    let Err(CreateTxError::FeeTooLow { required }) = bump(fee) else {
+        panic!("expected FeeTooLow error");
+    };
+    assert!(required > fee);
+    // The reported fee is the exact minimum: retrying with it succeeds, one less does not.
+    assert_eq!(bump(required).unwrap().fee_amount(), Some(required));
+    assert_matches!(
+        bump(required - Amount::from_sat(1)),
+        Err(CreateTxError::FeeTooLow { required: r }) if r == required
+    );
+}
+
+#[test]
+fn test_bump_fee_absolute_lower_fee_rate() {
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let incoming_op = receive_output_in_latest_block(&mut wallet, Amount::from_sat(25_000));
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    let mut builder = wallet.build_tx().coin_selection(LargestFirstCoinSelection);
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .fee_rate(FeeRate::from_sat_per_vb_u32(50));
+    let psbt = builder.finish().unwrap();
+    let fee = check_fee!(wallet, psbt);
+
+    let tx = sign_and_extract(&wallet, psbt.clone());
+    let txid = tx.compute_txid();
+    let required_feerate = FeeRate::from_sat_per_kwu((fee / tx.weight()).to_sat_per_kwu() + 1);
+    insert_tx(&mut wallet, tx);
+
+    let mut builder = wallet.build_fee_bump(txid).unwrap();
+    builder
+        .add_utxo(incoming_op)
+        .unwrap()
+        .fee_absolute(fee + Amount::from_sat(1_000));
+    // The caller passed an amount, so the error reports an amount.
+    let Err(CreateTxError::FeeTooLow { required }) = builder.finish() else {
+        panic!("expected FeeTooLow error");
+    };
+
+    let mut builder = wallet.build_fee_bump(txid).unwrap();
+    builder.add_utxo(incoming_op).unwrap().fee_absolute(fee * 3);
+    let weight = fake_signed_tx(&builder.finish().unwrap()).weight();
+    let required_fee = required_feerate * Weight::from_wu(weight.to_wu().next_multiple_of(4));
+    // Here the higher fee rate, not the incremental relay fee, sets the minimum.
+    assert!(required_fee > fee + FeeRate::BROADCAST_MIN * weight);
+    assert_eq!(required, required_fee);
+
+    let mut builder = wallet.build_fee_bump(txid).unwrap();
+    builder
+        .add_utxo(incoming_op)
+        .unwrap()
+        .fee_absolute(required_fee - Amount::from_sat(1));
+    assert_matches!(
+        builder.finish(),
+        Err(CreateTxError::FeeTooLow { required }) if required == required_fee
+    );
+
+    let mut builder = wallet.build_fee_bump(txid).unwrap();
+    builder
+        .add_utxo(incoming_op)
+        .unwrap()
+        .fee_absolute(required_fee);
+    let psbt = builder.finish().unwrap();
+    assert_eq!(psbt.fee_amount(), Some(required_fee));
+    assert!(required_fee / fake_signed_tx(&psbt).weight() >= required_feerate);
+}
+
+#[test]
+fn test_bump_fee_absolute_incremental_relay_fee() {
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .fee_rate(FeeRate::from_sat_per_vb_u32(50));
+    let psbt = builder.finish().unwrap();
+    let fee = check_fee!(wallet, psbt);
+
+    let tx = sign_and_extract(&wallet, psbt.clone());
+    let txid = tx.compute_txid();
+    let original_weight = tx.weight();
+    let required_feerate = FeeRate::from_sat_per_kwu((fee / original_weight).to_sat_per_kwu() + 1);
+    insert_tx(&mut wallet, tx);
+
+    // Sweeping the input to a single output makes the replacement smaller than the original.
+    let mut bump = |fee: Amount| {
+        let mut builder = wallet.build_fee_bump(txid).unwrap();
+        builder
+            .set_recipients(Vec::new())
+            .drain_to(addr.script_pubkey())
+            .fee_absolute(fee);
+        builder.finish()
+    };
+
+    let weight = fake_signed_tx(&bump(fee + Amount::from_sat(1_000)).unwrap()).weight();
+    assert!(weight < original_weight);
+
+    // The replacement must pay the incremental relay fee for its whole size on top of the fee of
+    // the original
+    let required_fee = fee + FeeRate::BROADCAST_MIN * weight;
+
+    let below = required_fee - Amount::from_sat(1);
+    assert!(below / weight >= required_feerate);
+    assert_matches!(
+        bump(below),
+        Err(CreateTxError::FeeTooLow { required }) if required == required_fee
+    );
+
+    let psbt = bump(required_fee).unwrap();
+    assert_eq!(psbt.fee_amount(), Some(required_fee));
+}
+
+#[test]
+fn test_bump_fee_rate_incremental_relay_fee() {
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .fee_rate(FeeRate::from_sat_per_vb_u32(50));
+    let psbt = builder.finish().unwrap();
+    let fee = check_fee!(wallet, psbt);
+
+    let tx = sign_and_extract(&wallet, psbt.clone());
+    let txid = tx.compute_txid();
+    let original_weight = tx.weight();
+    let lowest_feerate = FeeRate::from_sat_per_kwu((fee / original_weight).to_sat_per_kwu() + 1);
+    insert_tx(&mut wallet, tx);
+
+    let mut bump = |feerate: FeeRate| {
+        let mut builder = wallet.build_fee_bump(txid).unwrap();
+        builder
+            .set_recipients(Vec::new())
+            .drain_to(addr.script_pubkey())
+            .fee_rate(feerate);
+        builder.finish()
+    };
+
+    let weight = fake_signed_tx(&bump(FeeRate::from_sat_per_vb_u32(100)).unwrap()).weight();
+    assert!(weight < original_weight);
+
+    let required_fee = fee + FeeRate::BROADCAST_MIN * weight;
+    let feerate = FeeRate::from_sat_per_kwu(lowest_feerate.to_sat_per_kwu() + 100);
+    assert!(feerate * weight < fee);
+    // The caller passed a rate, so the error reports a rate.
+    let Err(CreateTxError::FeeRateTooLow { required }) = bump(feerate) else {
+        panic!("expected FeeRateTooLow error");
+    };
+    // Retrying with the reported rate succeeds and pays at least `required_fee`.
+    let psbt = bump(required).unwrap();
+    assert!(psbt.fee_amount().unwrap() >= required_fee);
+}
+
+#[test]
+fn test_bump_fee_incremental_relay_feerate() {
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .fee_rate(FeeRate::from_sat_per_vb_u32(10));
+    let psbt = builder.finish().unwrap();
+    let fee = check_fee!(wallet, psbt);
+    let tx = sign_and_extract(&wallet, psbt.clone());
+    let txid = tx.compute_txid();
+    insert_tx(&mut wallet, tx);
+
+    let mut bump = |fee: Amount, incremental: Option<FeeRate>| {
+        let mut builder = wallet.build_fee_bump(txid).unwrap();
+        builder.fee_absolute(fee);
+        if let Some(feerate) = incremental {
+            builder.incremental_relay_feerate(feerate);
+        }
+        builder.finish()
+    };
+    let weight = fake_signed_tx(&bump(fee * 2, None).unwrap()).weight();
+    // Bitcoin Core charges the incremental relay fee on the vsize, i.e. the weight rounded up to
+    // a multiple of 4. The weight here is not a multiple of 4, so rounding matters at > 1 sat/vB.
+    assert_ne!(weight.to_wu() % 4, 0);
+    let vsize_weight = Weight::from_wu(weight.to_wu().next_multiple_of(4));
+
+    // By default the replacement pays 1 sat/vB on top of the original fee.
+    let Err(CreateTxError::FeeTooLow { required: default }) = bump(fee, None) else {
+        panic!("expected FeeTooLow error");
+    };
+    assert_eq!(default, fee + FeeRate::BROADCAST_MIN * vsize_weight);
+
+    // With a lower incremental relay fee rate (Bitcoin Core's default of 0.1 sat/vB), the
+    // replacement needs less. The higher fee rate than the original is still required.
+    let incremental = FeeRate::from_sat_per_kwu(25);
+    let Err(CreateTxError::FeeTooLow { required }) = bump(fee, Some(incremental)) else {
+        panic!("expected FeeTooLow error");
+    };
+    assert_eq!(required, fee + incremental * vsize_weight);
+    assert!(required < default);
+    assert!(bump(required, Some(incremental)).is_ok());
+    assert!(bump(required, None).is_err());
+
+    // A higher incremental relay fee rate requires more.
+    let incremental = FeeRate::from_sat_per_vb_u32(5);
+    let Err(CreateTxError::FeeTooLow { required }) = bump(default, Some(incremental)) else {
+        panic!("expected FeeTooLow error");
+    };
+    assert_eq!(required, fee + incremental * vsize_weight);
+    assert!(bump(required, Some(incremental)).is_ok());
+}
+
+#[test]
+fn test_bump_fee_incremental_relay_feerate_ignored_without_bump() {
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .fee_rate(FeeRate::from_sat_per_vb_u32(2))
+        .incremental_relay_feerate(FeeRate::from_sat_per_vb_u32(100));
+    assert!(builder.finish().is_ok());
 }
 
 #[test]
@@ -170,7 +415,8 @@ fn test_bump_fee_reduce_change() {
     assert_fee_rate!(psbt, fee, feerate, @add_signature);
 
     let mut builder = wallet.build_fee_bump(txid).unwrap();
-    builder.fee_absolute(Amount::from_sat(200));
+    // The original paid 142 sats, the replacement must add 1 sat/vB for its own ~142 vB.
+    builder.fee_absolute(Amount::from_sat(300));
     let psbt = builder.finish().unwrap();
     let (sent, received) =
         wallet.sent_and_received(&psbt.clone().extract_tx().expect("failed to extract tx"));
@@ -199,7 +445,7 @@ fn test_bump_fee_reduce_change() {
         received
     );
 
-    assert_eq!(fee, Amount::from_sat(200));
+    assert_eq!(fee, Amount::from_sat(300));
 }
 
 #[test]
@@ -648,7 +894,8 @@ fn test_bump_fee_absolute_force_add_input() {
     builder
         .add_utxo(incoming_op)
         .unwrap()
-        .fee_absolute(Amount::from_sat(250));
+        // The original paid 142 sats, the replacement must add 1 sat/vB for its own ~210 vB.
+        .fee_absolute(Amount::from_sat(400));
     let psbt = builder.finish().unwrap();
     let (sent, received) =
         wallet.sent_and_received(&psbt.clone().extract_tx().expect("failed to extract tx"));
@@ -677,7 +924,7 @@ fn test_bump_fee_absolute_force_add_input() {
         received
     );
 
-    assert_eq!(fee, Amount::from_sat(250));
+    assert_eq!(fee, Amount::from_sat(400));
 }
 
 #[test]
@@ -1112,4 +1359,34 @@ fn test_bump_fee_foreign_utxo_weight() {
         let psbt = tx_builder.finish().unwrap();
         assert_eq!(check_fee!(wallet, psbt), original_fee * 2, "{descriptor}");
     }
+}
+
+#[test]
+fn test_bump_fee_incremental_relay_feerate_overflow() {
+    // An absurd incremental relay fee rate must give an error, not a panic or a wrapped value
+    // that lets an underpriced replacement through.
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let addr = Address::from_str("2N1Ffz3WaNzbeLFBb51xyFMHYSEUXcbiSoX")
+        .unwrap()
+        .assume_checked();
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(10_000))
+        .fee_rate(FeeRate::from_sat_per_vb_u32(2));
+    let psbt = builder.finish().unwrap();
+    let tx = sign_and_extract(&wallet, psbt.clone());
+    let txid = tx.compute_txid();
+    insert_tx(&mut wallet, tx);
+
+    let mut builder = wallet.build_fee_bump(txid).unwrap();
+    builder
+        .fee_absolute(Amount::from_sat(1_000))
+        .incremental_relay_feerate(FeeRate::MAX);
+    assert_matches!(builder.finish(), Err(CreateTxError::AmountOverflow));
+
+    let mut builder = wallet.build_fee_bump(txid).unwrap();
+    builder
+        .fee_rate(FeeRate::from_sat_per_vb_u32(5))
+        .incremental_relay_feerate(FeeRate::MAX);
+    assert_matches!(builder.finish(), Err(CreateTxError::AmountOverflow));
 }
