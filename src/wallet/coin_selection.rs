@@ -1847,6 +1847,30 @@ mod test {
     }
 
     #[test]
+    fn test_largest_first_excludes_uneconomical_utxo_when_insufficient() {
+        // LargestFirst only reaches a low-value UTXO once every larger one has been selected and
+        // the target is still not met. Skipping it keeps the uneconomical input out of the
+        // reported `needed` and `available` amounts.
+        let economical = confirmed_utxo(Amount::from_sat(50_000), 2, 2, 0);
+        let uneconomical = confirmed_utxo(Amount::from_sat(300), 1, 1, 0);
+        let result = LargestFirstCoinSelection.coin_select(
+            vec![],
+            vec![uneconomical, economical],
+            FeeRate::from_sat_per_vb_u32(10),
+            Amount::from_sat(49_500),
+            &ScriptBuf::new(),
+            &mut thread_rng(),
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            InsufficientFunds {
+                needed: Amount::from_sat(50_180),
+                available: Amount::from_sat(50_000),
+            }
+        );
+    }
+
+    #[test]
     fn test_largest_first_excludes_larger_uneconomical_utxo() {
         // A large satisfaction weight makes this the largest UTXO by value but gives it a negative
         // effective value: (165 + 800) WU = 241.25 vB, costing 2_413 sat at 10 sat/vB.
