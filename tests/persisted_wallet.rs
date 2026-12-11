@@ -557,3 +557,195 @@ fn test_lock_outpoint_persist() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// Wraps the SQLite persister to force two [`PersistedWallet::create`] calls on the same database
+/// to interleave: both `initialize`s complete (and observe an empty store) before either writes its
+/// initial changeset.
+///
+/// [`PersistedWallet::create`]: bdk_wallet::PersistedWallet::create
+struct RacingConnection {
+    conn: bdk_chain::rusqlite::Connection,
+    initialized: std::sync::Arc<std::sync::Barrier>,
+}
+
+impl WalletPersister for RacingConnection {
+    type Error = bdk_chain::rusqlite::Error;
+
+    fn initialize(persister: &mut Self) -> Result<ChangeSet, Self::Error> {
+        let changeset =
+            <bdk_chain::rusqlite::Connection as WalletPersister>::initialize(&mut persister.conn)?;
+        persister.initialized.wait();
+        Ok(changeset)
+    }
+
+    fn persist(persister: &mut Self, changeset: &ChangeSet) -> Result<(), Self::Error> {
+        <bdk_chain::rusqlite::Connection as WalletPersister>::persist(
+            &mut persister.conn,
+            changeset,
+        )
+    }
+
+    fn persist_if_empty(
+        persister: &mut Self,
+        changeset: &ChangeSet,
+    ) -> Result<Option<ChangeSet>, Self::Error> {
+        <bdk_chain::rusqlite::Connection as WalletPersister>::persist_if_empty(
+            &mut persister.conn,
+            changeset,
+        )
+    }
+}
+
+/// Runs two concurrent `create` calls with the given descriptors and networks on the same SQLite
+/// database and checks that exactly one succeeds and that the database matches the winner.
+///
+/// The barrier only lines up the `initialize` calls, so the two `persist_if_empty` calls usually
+/// run one after the other. These tests cover `PersistedWallet::create`, not the atomicity of the
+/// SQLite `persist_if_empty` override, which is checked by
+/// `rusqlite_persist_if_empty_waits_for_concurrent_writer`.
+fn check_concurrent_create(
+    (first_desc, first_network): (&'static str, Network),
+    (second_desc, second_network): (&'static str, Network),
+) {
+    use bdk_wallet::CreateWithPersistError;
+    use std::sync::{Arc, Barrier};
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("wallet.db");
+
+    let initialized = Arc::new(Barrier::new(2));
+    let spawn_create = |desc: &'static str, network: Network| {
+        let mut persister = RacingConnection {
+            conn: bdk_chain::rusqlite::Connection::open(&db_path).unwrap(),
+            initialized: initialized.clone(),
+        };
+        std::thread::spawn(move || {
+            Wallet::create_single(desc)
+                .network(network)
+                .create_wallet(&mut persister)
+                .map(|wallet| {
+                    (
+                        wallet.public_descriptor(KeychainKind::External).clone(),
+                        wallet.network(),
+                        wallet.local_chain().genesis_hash(),
+                    )
+                })
+        })
+    };
+    let first = spawn_create(first_desc, first_network);
+    let second = spawn_create(second_desc, second_network);
+    let results = [first.join().unwrap(), second.join().unwrap()];
+
+    let winner = match results {
+        [Ok(winner), Err(err)] | [Err(err), Ok(winner)] => {
+            assert_matches!(err, CreateWithPersistError::DataAlreadyExists(_));
+            winner
+        }
+        [Ok(_), Ok(_)] => panic!("both concurrent `create` calls succeeded"),
+        [Err(a), Err(b)] => panic!("both concurrent `create` calls failed: {a}, {b}"),
+    };
+
+    let mut conn = bdk_chain::rusqlite::Connection::open(&db_path).unwrap();
+    let loaded = Wallet::load()
+        .load_wallet(&mut conn)
+        .unwrap()
+        .expect("wallet must exist");
+    assert_eq!(
+        (
+            loaded.public_descriptor(KeychainKind::External).clone(),
+            loaded.network(),
+            loaded.local_chain().genesis_hash(),
+        ),
+        winner,
+        "persisted wallet must match the wallet returned by the successful `create`"
+    );
+}
+
+#[test]
+fn concurrent_create_on_same_store_only_one_succeeds() {
+    check_concurrent_create(
+        (get_test_tr_single_sig_xprv(), Network::Testnet),
+        (get_test_wpkh(), Network::Testnet),
+    );
+}
+
+#[test]
+fn concurrent_create_with_different_networks_does_not_corrupt_store() {
+    check_concurrent_create(
+        (get_test_tr_single_sig_xprv(), Network::Testnet),
+        (get_test_wpkh(), Network::Signet),
+    );
+}
+
+/// `persist_if_empty` on a `rusqlite::Connection` must wait for a concurrent writer to commit and
+/// then report the data it wrote, instead of reading the store before that writer commits.
+///
+/// This is the test that guards the `IMMEDIATE` transaction in the SQLite override: with a deferred
+/// transaction the second connection fails with `database is locked` instead.
+#[test]
+fn rusqlite_persist_if_empty_waits_for_concurrent_writer() {
+    use bdk_chain::rusqlite::Connection;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// Set by the second connection's busy handler once it finds the database locked.
+    static WAITING_FOR_LOCK: AtomicBool = AtomicBool::new(false);
+
+    fn busy_handler(attempt: i32) -> bool {
+        WAITING_FOR_LOCK.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(10));
+        // Keep retrying for up to ~5s, like the default busy timeout.
+        attempt < 500
+    }
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("wallet.db");
+
+    let first_changeset = Wallet::create_single(get_test_tr_single_sig_xprv())
+        .network(Network::Testnet)
+        .create_wallet_no_persist()
+        .unwrap()
+        .staged()
+        .unwrap()
+        .clone();
+    let second_changeset = Wallet::create_single(get_test_wpkh())
+        .network(Network::Testnet)
+        .create_wallet_no_persist()
+        .unwrap()
+        .staged()
+        .unwrap()
+        .clone();
+
+    let mut writer = Connection::open(&db_path).unwrap();
+    <Connection as WalletPersister>::initialize(&mut writer).unwrap();
+
+    // Hold the write lock with the first wallet written but not yet committed.
+    let db_tx = writer.transaction().unwrap();
+    first_changeset.persist_to_sqlite(&db_tx).unwrap();
+
+    let second = std::thread::spawn(move || {
+        let mut conn = Connection::open(&db_path).unwrap();
+        conn.busy_handler(Some(busy_handler)).unwrap();
+        <Connection as WalletPersister>::persist_if_empty(&mut conn, &second_changeset)
+    });
+
+    // Only commit once the second connection has hit the lock (or has already returned), so the
+    // test cannot pass without exercising the wait.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !WAITING_FOR_LOCK.load(Ordering::SeqCst) && !second.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "second connection never reached the lock"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    db_tx.commit().unwrap();
+
+    let existing = second
+        .join()
+        .unwrap()
+        .expect("must wait for the lock instead of failing")
+        .expect("store is no longer empty");
+    assert!(WAITING_FOR_LOCK.load(Ordering::SeqCst));
+    assert_eq!(existing.descriptor, first_changeset.descriptor);
+}
