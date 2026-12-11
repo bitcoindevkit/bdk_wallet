@@ -349,14 +349,6 @@ pub enum BuildFeeBumpError {
     TransactionConfirmed(Txid),
     /// Trying to replace a tx that has a sequence >= `0xFFFFFFFE`
     IrreplaceableTransaction(Txid),
-    /// The wallet's copy of the tx spends wallet-owned outputs without valid signatures (or other
-    /// satisfactions).
-    ///
-    /// The tx was likely forged by a malicious chain source, and bumping it could pay the forger.
-    /// It could also be an unsigned copy of one of the wallet's own transactions, persisted by an
-    /// older version of the wallet. Either way it can't be bumped until the wallet holds a validly
-    /// signed copy, e.g. after syncing with an honest chain source.
-    InvalidSignature(Txid),
     /// Node doesn't have data to estimate a fee rate
     FeeRateUnavailable,
     /// Input references an invalid output index in the previous transaction
@@ -382,12 +374,6 @@ impl fmt::Display for BuildFeeBumpError {
             }
             Self::IrreplaceableTransaction(txid) => {
                 write!(f, "Transaction can't be replaced with txid: {txid}")
-            }
-            Self::InvalidSignature(txid) => {
-                write!(
-                    f,
-                    "Transaction spends wallet outputs without valid signatures with txid: {txid}"
-                )
             }
             Self::FeeRateUnavailable => write!(f, "Fee rate unavailable"),
             Self::InvalidOutputIndex(op) => {
@@ -476,14 +462,6 @@ pub enum ReplaceByFeeError {
     /// (either a direct conflict or one of its descendants); including it would produce
     /// an invalid transaction.
     ConflictingInput(OutPoint),
-    /// The wallet's copy of an original transaction spends wallet-owned outputs without valid
-    /// signatures (or other satisfactions).
-    ///
-    /// The transaction was likely forged by a malicious chain source, and replacing it could pay
-    /// the forger. It could also be an unsigned copy of one of the wallet's own transactions,
-    /// persisted by an older version of the wallet. Either way it can't be replaced until the
-    /// wallet holds a validly signed copy, e.g. after syncing with an honest chain source.
-    InvalidSignature(Txid),
 }
 
 #[cfg(all(bdk_wallet_unstable, feature = "bdk-tx"))]
@@ -507,12 +485,6 @@ impl fmt::Display for ReplaceByFeeError {
                 write!(
                     f,
                     "manually-selected input {outpoint} conflicts with the replacement set"
-                )
-            }
-            Self::InvalidSignature(txid) => {
-                write!(
-                    f,
-                    "original transaction {txid} spends wallet outputs without valid signatures"
                 )
             }
         }
