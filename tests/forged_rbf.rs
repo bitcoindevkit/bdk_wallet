@@ -155,7 +155,7 @@ fn fee_bump_refuses_forged_tx_already_in_wallet() {
 
     assert_matches!(
         wallet.build_fee_bump(forged_txid),
-        Err(BuildFeeBumpError::IrreplaceableTransaction(t)) if t == forged_txid
+        Err(BuildFeeBumpError::InvalidSignature(t)) if t == forged_txid
     );
 }
 
@@ -234,7 +234,7 @@ fn signed_copy_in_update_replaces_unsigned_copy_in_graph() {
     // The graph holds the unsigned copy, so fee-bumping is refused.
     assert_matches!(
         wallet.build_fee_bump(txid),
-        Err(BuildFeeBumpError::IrreplaceableTransaction(_))
+        Err(BuildFeeBumpError::InvalidSignature(_))
     );
 
     let mut tx_update = TxUpdate::default();
@@ -493,7 +493,7 @@ fn forged_tx_confirmed_in_fake_block_then_reorged_is_not_bumpable() {
     // The load-bearing check in `build_fee_bump` refuses to replace it.
     assert_matches!(
         wallet.build_fee_bump(forged_txid),
-        Err(BuildFeeBumpError::IrreplaceableTransaction(t)) if t == forged_txid
+        Err(BuildFeeBumpError::InvalidSignature(t)) if t == forged_txid
     );
 }
 

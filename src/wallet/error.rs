@@ -347,15 +347,20 @@ pub enum BuildFeeBumpError {
     TransactionNotFound(Txid),
     /// Happens when trying to bump a transaction that is already confirmed
     TransactionConfirmed(Txid),
-    /// Trying to replace a tx that can't be replaced.
+    /// Trying to replace a tx that doesn't signal replace-by-fee (BIP125).
     ///
-    /// This happens if every input of the tx has a sequence >= `0xFFFFFFFE`, or if the tx spends
-    /// wallet-owned outputs without valid signatures (or other satisfactions). The latter means
-    /// that the tx was not created by this wallet and was likely forged by a malicious chain
-    /// source: replacing it would pay the forger. A tx spending a wallet-owned taproot output
-    /// alongside foreign inputs whose prevouts are unknown can't be verified (unless signed with
-    /// `SIGHASH_ANYONECANPAY`), and is refused as well.
+    /// The wallet refuses to bump a tx unless at least one input has a sequence number
+    /// <= `0xFFFFFFFD`. Note that Bitcoin Core enables full-RBF unconditionally since v29.0, so the
+    /// network may accept a replacement even when the original tx does not signal.
     IrreplaceableTransaction(Txid),
+    /// The wallet's copy of the tx spends wallet-owned outputs without valid signatures (or other
+    /// satisfactions).
+    ///
+    /// The tx was likely forged by a malicious chain source, and bumping it could pay the forger.
+    /// It could also be an unsigned copy of one of the wallet's own transactions, persisted by an
+    /// older version of the wallet. Either way it can't be bumped until the wallet holds a validly
+    /// signed copy, e.g. after syncing with an honest chain source.
+    InvalidSignature(Txid),
     /// Node doesn't have data to estimate a fee rate
     FeeRateUnavailable,
     /// Input references an invalid output index in the previous transaction
@@ -381,6 +386,12 @@ impl fmt::Display for BuildFeeBumpError {
             }
             Self::IrreplaceableTransaction(txid) => {
                 write!(f, "Transaction can't be replaced with txid: {txid}")
+            }
+            Self::InvalidSignature(txid) => {
+                write!(
+                    f,
+                    "Transaction spends wallet outputs without valid signatures with txid: {txid}"
+                )
             }
             Self::FeeRateUnavailable => write!(f, "Fee rate unavailable"),
             Self::InvalidOutputIndex(op) => {
@@ -469,8 +480,13 @@ pub enum ReplaceByFeeError {
     /// (either a direct conflict or one of its descendants); including it would produce
     /// an invalid transaction.
     ConflictingInput(OutPoint),
-    /// An original transaction spends wallet-owned outputs without valid signatures (or other
-    /// satisfactions). It was likely forged by a malicious chain source and must not be replaced.
+    /// The wallet's copy of an original transaction spends wallet-owned outputs without valid
+    /// signatures (or other satisfactions).
+    ///
+    /// The transaction was likely forged by a malicious chain source, and replacing it could pay
+    /// the forger. It could also be an unsigned copy of one of the wallet's own transactions,
+    /// persisted by an older version of the wallet. Either way it can't be replaced until the
+    /// wallet holds a validly signed copy, e.g. after syncing with an honest chain source.
     InvalidSignature(Txid),
 }
 

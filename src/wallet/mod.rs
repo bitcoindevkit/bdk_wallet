@@ -1577,7 +1577,7 @@ impl Wallet {
         //
         // DO NOT REMOVE THIS CHECK
         if self.verify_owned_inputs(&tx, |_| None).is_err() {
-            return Err(BuildFeeBumpError::IrreplaceableTransaction(txid));
+            return Err(BuildFeeBumpError::InvalidSignature(txid));
         }
 
         // Remove the inputs from the tx and process them.
