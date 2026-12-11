@@ -263,14 +263,24 @@ pub(crate) struct TxParams {
     pub(crate) only_witness_utxo: bool,
     pub(crate) add_global_xpubs: bool,
     pub(crate) bumping_fee: Option<PreviousFee>,
+    pub(crate) incremental_relay_feerate: Option<FeeRate>,
     pub(crate) current_height: Option<absolute::LockTime>,
     pub(crate) allow_dust: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PreviousFee {
+    /// The fee of the transaction being replaced.
     pub absolute: Amount,
+    /// The fee rate of the transaction being replaced alone.
     pub rate: FeeRate,
+}
+
+impl PreviousFee {
+    /// The lowest fee rate a replacement can pay
+    pub(crate) fn min_replacement_rate(&self) -> FeeRate {
+        FeeRate::from_sat_per_kwu(self.rate.to_sat_per_kwu() + 1)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -311,8 +321,34 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
     /// Note that this is really a minimum absolute fee -- it's possible to
     /// overshoot it slightly since adding a change output to drain the remaining
     /// excess might not be viable.
+    ///
+    /// ## Fee bumps
+    ///
+    /// When bumping a fee (see [`Wallet::build_fee_bump`]), the minimum fee a replacement must pay
+    /// depends on its final size, which is only known after coin selection. A fixed amount
+    /// cannot adapt to that size, so prefer [`fee_rate`](Self::fee_rate) unless an exact amount
+    /// is needed. If the amount is too low, [`finish`](Self::finish) returns
+    /// [`CreateTxError::FeeTooLow`] with the lowest amount that is accepted for the replacement
+    /// as it was built. Retrying with that amount can still fail: if the higher fee makes coin
+    /// selection add an input, the replacement is larger, and the error reports the new minimum.
+    ///
+    /// [`CreateTxError::FeeTooLow`]: crate::error::CreateTxError::FeeTooLow
     pub fn fee_absolute(&mut self, fee_amount: Amount) -> &mut Self {
         self.params.fee_policy = Some(FeePolicy::FeeAmount(fee_amount));
+        self
+    }
+
+    /// Set the incremental relay fee rate used to validate a fee bump.
+    ///
+    /// A replacement must pay the fee of the transactions it replaces, plus this fee rate for
+    /// its own size (BIP125 rule 4). Set it to the `-incrementalrelayfee` of the node(s) you
+    /// broadcast to. The default is [`FeeRate::BROADCAST_MIN`] (1 sat/vB), which is accepted by
+    /// nodes with a lower setting too.
+    ///
+    /// This is only used when building a fee bump with [`Wallet::build_fee_bump`], and is
+    /// ignored otherwise.
+    pub fn incremental_relay_feerate(&mut self, feerate: FeeRate) -> &mut Self {
+        self.params.incremental_relay_feerate = Some(feerate);
         self
     }
 
