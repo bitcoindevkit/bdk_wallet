@@ -765,7 +765,7 @@ macro_rules! fragment {
             (keys_acc, net_acc)
         });
 
-        let thresh = $crate::miniscript::Threshold::new($thresh, items).expect("valid threshold and pks collection");
+        let thresh = $crate::miniscript::Threshold::new($thresh, items)?;
         $crate::impl_leaf_opcode_value!(Thresh, thresh)
             .map(|(minisc, _, _)| (minisc, key_maps, valid_network_kinds))
     });
@@ -779,11 +779,11 @@ macro_rules! fragment {
         let secp = $crate::bitcoin::secp256k1::Secp256k1::new();
 
         let fun = |k, pks| {
-            let thresh = $crate::miniscript::Threshold::new(k, pks).expect("valid threshold and pks collection");
-            $crate::miniscript::Terminal::Multi(thresh)
+            let thresh = $crate::miniscript::Threshold::new(k, pks)?;
+            Ok($crate::miniscript::Terminal::Multi(thresh))
         };
 
-        $crate::keys::make_multi($thresh, fun, $keys, &secp)
+        $crate::keys::make_multi_fallible($thresh, fun, $keys, &secp)
     });
     ( multi ( $thresh:expr $(, $key:expr )+ ) ) => ({
         $crate::group_multi_keys!( $( $key ),* )
@@ -793,11 +793,11 @@ macro_rules! fragment {
         let secp = $crate::bitcoin::secp256k1::Secp256k1::new();
 
         let fun = |k, pks| {
-            let thresh = $crate::miniscript::Threshold::new(k, pks).expect("valid threshold and pks collection");
-            $crate::miniscript::Terminal::MultiA(thresh)
+            let thresh = $crate::miniscript::Threshold::new(k, pks)?;
+            Ok($crate::miniscript::Terminal::MultiA(thresh))
         };
 
-        $crate::keys::make_multi($thresh, fun, $keys, &secp)
+        $crate::keys::make_multi_fallible($thresh, fun, $keys, &secp)
     });
     ( multi_a ( $thresh:expr $(, $key:expr )+ ) ) => ({
         $crate::group_multi_keys!( $( $key ),* )
@@ -1198,6 +1198,30 @@ mod test {
             desc.to_string(),
             "pkh(tpubD6NzVbkrYhZ4WR7a4vY1VT3khMJMeAxVsfq9TBJyJWrNk247zCJtV7AWf6UJP7rAVsn8NNKdJi3gFyKPTmWZS9iukb91xbn2HbFSMQm2igY/0/*)#yrnz9pp2"
         );
+    }
+
+    #[test]
+    fn test_invalid_threshold_returns_error() {
+        let xprv = bip32::Xpriv::from_str("tprv8ZgxMBicQKsPcx5nBGsR63Pe8KnRUqmbJNENAfGftF3yuXoMMoVJJcYeUw5eVkm9WBPjWYt6HMWYJNesB5HaNVBaFc1M6dRjWSYnmewUMYy").unwrap();
+        let path = bip32::DerivationPath::from_str("m/0").unwrap();
+        let desc_key_1 = (xprv, path.clone()).into_descriptor_key().unwrap();
+        let desc_key_2 = (xprv, path.clone()).into_descriptor_key().unwrap();
+
+        let err =
+            descriptor!(wsh(multi_vec(3, vec![desc_key_1, desc_key_2]))).unwrap_err();
+        assert!(matches!(
+            err,
+            DescriptorError::Miniscript(miniscript::Error::Threshold(_))
+        ));
+
+        let desc_key_3 = (xprv, path.clone()).into_descriptor_key().unwrap();
+        let desc_key_4 = (xprv, path).into_descriptor_key().unwrap();
+
+        let err = descriptor!(wsh(thresh(3, pk(desc_key_3), pk(desc_key_4)))).unwrap_err();
+        assert!(matches!(
+            err,
+            DescriptorError::Miniscript(miniscript::Error::Threshold(_))
+        ));
     }
 
     #[test]

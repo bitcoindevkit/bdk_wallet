@@ -878,8 +878,33 @@ pub fn make_multi<
     ),
     DescriptorError,
 > {
+    make_multi_fallible(thresh, |k, pks| Ok(variant(k, pks)), pks, secp)
+}
+
+// Used internally by `bdk_wallet::fragment!` to build fallible `multi()` fragments.
+#[doc(hidden)]
+pub fn make_multi_fallible<
+    Pk: IntoDescriptorKey<Ctx>,
+    Ctx: ScriptContext,
+    V: Fn(
+        usize,
+        Vec<DescriptorPublicKey>,
+    ) -> Result<Terminal<DescriptorPublicKey, Ctx>, DescriptorError>,
+>(
+    thresh: usize,
+    variant: V,
+    pks: Vec<Pk>,
+    secp: &SecpCtx,
+) -> Result<
+    (
+        Miniscript<DescriptorPublicKey, Ctx>,
+        KeyMap,
+        ValidNetworkKinds,
+    ),
+    DescriptorError,
+> {
     let (pks, key_map, valid_network_kinds) = expand_multi_keys(pks, secp)?;
-    let minisc = Miniscript::from_ast(variant(thresh, pks))?;
+    let minisc = Miniscript::from_ast(variant(thresh, pks)?)?;
 
     minisc.check_miniscript()?;
 

@@ -124,6 +124,12 @@ impl From<miniscript::RelLockTimeError> for Error {
     }
 }
 
+impl From<miniscript::ThresholdError> for Error {
+    fn from(err: miniscript::ThresholdError) -> Self {
+        Error::Miniscript(miniscript::Error::Threshold(err))
+    }
+}
+
 impl From<miniscript::AbsLockTimeError> for Error {
     fn from(err: miniscript::AbsLockTimeError) -> Self {
         Error::Miniscript(miniscript::Error::AbsoluteLockTime(err))
