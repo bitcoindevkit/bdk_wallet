@@ -101,7 +101,7 @@ fn fund_wallet(wallet: &mut Wallet<KeychainKind>) -> anyhow::Result<()> {
 
     // Fund wallet with several random utxos
     for i in 0..21 {
-        let addr = wallet.reveal_next_address(External).address;
+        let addr = wallet.reveal_next_address(External)?.address;
         let value = 10_000 * (i + 1) + (100 * rng.gen_range(0..10));
         let tx = bitcoin::Transaction {
             lock_time: bitcoin::absolute::LockTime::ZERO,

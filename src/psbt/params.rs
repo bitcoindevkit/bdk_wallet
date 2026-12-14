@@ -719,6 +719,7 @@ mod test {
         let outpoint_0 = OutPoint::new(txid0, 0);
         let change_descriptor = wallet
             .public_descriptor(Internal)
+            .unwrap()
             .at_derivation_index(0)
             .unwrap();
 

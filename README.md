@@ -105,7 +105,7 @@ let mut wallet = match Wallet::load()
 };
 
 // Get a new address to receive bitcoin!
-let address_info = wallet.reveal_next_address(KeychainKind::External);
+let address_info = wallet.reveal_next_address(KeychainKind::External)?;
 
 // Persist new wallet state to database.
 wallet.persist(&mut conn)?;

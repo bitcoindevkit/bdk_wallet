@@ -201,8 +201,12 @@ impl FullyNodedExport {
         label: &str,
         include_blockheight: bool,
     ) -> Result<Self, &'static str> {
-        let descriptor =
-            remove_checksum(wallet.public_descriptor(KeychainKind::External).to_string());
+        let descriptor = remove_checksum(
+            wallet
+                .public_descriptor(KeychainKind::External)
+                .map_err(|_| "Wallet has no external descriptor")?
+                .to_string(),
+        );
         Self::is_compatible_with_core(&descriptor)?;
 
         let blockheight = if include_blockheight {
@@ -223,7 +227,10 @@ impl FullyNodedExport {
         };
 
         let change_descriptor = Some(remove_checksum(
-            wallet.public_descriptor(KeychainKind::Internal).to_string(),
+            wallet
+                .public_descriptor(KeychainKind::Internal)
+                .map_err(|_| "Wallet has no internal descriptor")?
+                .to_string(),
         ));
 
         if export.change_descriptor() != change_descriptor {
@@ -498,7 +505,9 @@ impl CaravanExport {
     /// Caravan supports P2SH, P2WSH, and P2SH-P2WSH multisig wallets.
     pub fn export_wallet(wallet: &Wallet<KeychainKind>, name: &str) -> Result<Self, &'static str> {
         // Get the descriptor directly from the wallet
-        let descriptor = wallet.public_descriptor(KeychainKind::External);
+        let descriptor = wallet
+            .public_descriptor(KeychainKind::External)
+            .map_err(|_| "Wallet has no external descriptor")?;
 
         // Determine the address type and multisig information
         let (address_type, quorum, keys) = Self::extract_descriptor_info(descriptor)?;
@@ -739,10 +748,18 @@ mod test {
         let wallet = get_test_wallet(descriptor, change_descriptor, Network::Bitcoin);
         let export = FullyNodedExport::export_wallet(&wallet, "Test Label", true).unwrap();
 
-        let public_descriptor =
-            remove_checksum(wallet.public_descriptor(KeychainKind::External).to_string());
-        let public_change_descriptor =
-            remove_checksum(wallet.public_descriptor(KeychainKind::Internal).to_string());
+        let public_descriptor = remove_checksum(
+            wallet
+                .public_descriptor(KeychainKind::External)
+                .unwrap()
+                .to_string(),
+        );
+        let public_change_descriptor = remove_checksum(
+            wallet
+                .public_descriptor(KeychainKind::Internal)
+                .unwrap()
+                .to_string(),
+        );
 
         assert_eq!(export.descriptor(), public_descriptor);
         assert_eq!(export.change_descriptor(), Some(public_change_descriptor));
@@ -806,10 +823,18 @@ mod test {
         let wallet = get_test_wallet(descriptor, change_descriptor, Network::Testnet);
         let export = FullyNodedExport::export_wallet(&wallet, "Test Label", true).unwrap();
 
-        let public_descriptor =
-            remove_checksum(wallet.public_descriptor(KeychainKind::External).to_string());
-        let public_change_descriptor =
-            remove_checksum(wallet.public_descriptor(KeychainKind::Internal).to_string());
+        let public_descriptor = remove_checksum(
+            wallet
+                .public_descriptor(KeychainKind::External)
+                .unwrap()
+                .to_string(),
+        );
+        let public_change_descriptor = remove_checksum(
+            wallet
+                .public_descriptor(KeychainKind::Internal)
+                .unwrap()
+                .to_string(),
+        );
 
         assert_eq!(export.descriptor(), public_descriptor);
         assert_eq!(export.change_descriptor(), Some(public_change_descriptor));
@@ -1041,7 +1066,9 @@ mod test {
         assert_eq!(wallet.network(), bitcoin::Network::Testnet);
 
         // Test address generation to verify the wallet is functional
-        let address = wallet.reveal_next_address(crate::types::KeychainKind::External);
+        let address = wallet
+            .reveal_next_address(crate::types::KeychainKind::External)
+            .unwrap();
         assert_eq!(address.index, 0);
 
         // Verify it's a proper script hash address (P2WSH)

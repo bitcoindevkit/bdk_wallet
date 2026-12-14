@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (keychain, count) in [(Keychain::A, 5), (Keychain::B, 3), (Keychain::C, 2)] {
         println!("   Keychain {keychain:?}:");
         for _ in 0..count {
-            let addr = wallet.reveal_next_address(keychain);
+            let addr = wallet.reveal_next_address(keychain)?;
             println!("     - index {}: {}", addr.index, addr.address);
         }
     }
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // so it returns index 0 instead of advancing past what we revealed above.
     println!("\n2. next_unused_address does not advance the index");
     for keychain in [Keychain::A, Keychain::B, Keychain::C] {
-        let addr = wallet.next_unused_address(keychain);
+        let addr = wallet.next_unused_address(keychain)?;
         println!("   Keychain {keychain:?}: index {}", addr.index);
     }
 

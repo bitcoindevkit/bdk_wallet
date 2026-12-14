@@ -267,6 +267,7 @@ fn received_payment_is_not_verified() {
         value: Amount::from_sat(10_000),
         script_pubkey: wallet
             .next_unused_address(KeychainKind::External)
+            .unwrap()
             .script_pubkey(),
     });
     let events = wallet.apply_unconfirmed_txs_events([(tx.clone(), 100)]);

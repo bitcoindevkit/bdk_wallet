@@ -417,6 +417,7 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
                     satisfaction_weight: self
                         .wallet
                         .public_descriptor(output.keychain)
+                        .expect("keychain comes from the wallet's index")
                         .max_weight_to_satisfy()
                         .expect("descriptor should be satisfiable"),
                     utxo: Utxo::Local(output),
@@ -1481,7 +1482,10 @@ mod test {
             .descriptor(KeychainKind::External, get_test_tr_single_sig())
             .create_wallet_no_persist()
             .expect("valid descriptors");
-        let recipient = wallet.next_unused_address(KeychainKind::External).address;
+        let recipient = wallet
+            .next_unused_address(KeychainKind::External)
+            .unwrap()
+            .address;
 
         insert_checkpoint(
             &mut wallet,
@@ -1667,7 +1671,10 @@ mod test {
             ReceiveTo::Mempool(100),
         );
 
-        let send_to = wallet.next_unused_address(KeychainKind::External).address;
+        let send_to = wallet
+            .next_unused_address(KeychainKind::External)
+            .unwrap()
+            .address;
         let mut tx_builder = wallet.build_tx();
         tx_builder
             .add_utxo(outpoint_0)
@@ -1706,6 +1713,7 @@ mod test {
 
         let satisfaction_weight = wallet1
             .public_descriptor(KeychainKind::External)
+            .unwrap()
             .max_weight_to_satisfy()
             .unwrap();
 

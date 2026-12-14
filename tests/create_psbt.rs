@@ -26,7 +26,7 @@ fn test_create_psbt() {
         .descriptor(KeychainKind::Internal, change_desc)
         .create_wallet_no_persist()
         .expect("valid descriptors");
-    let expected_xpub = match wallet.public_descriptor(KeychainKind::External) {
+    let expected_xpub = match wallet.public_descriptor(KeychainKind::External).unwrap() {
         miniscript::Descriptor::Tr(tr) => match tr.internal_key() {
             miniscript::DescriptorPublicKey::XPub(desc) => desc.xkey,
             _ => unreachable!(),
@@ -47,10 +47,11 @@ fn test_create_psbt() {
 
     let change_descriptor = wallet
         .public_descriptor(KeychainKind::Internal)
+        .unwrap()
         .at_derivation_index(0)
         .unwrap();
 
-    let addr = wallet.reveal_next_address(KeychainKind::External);
+    let addr = wallet.reveal_next_address(KeychainKind::External).unwrap();
     let mut params = PsbtParams::default();
     params.change_keychain(KeychainKind::Internal);
     let feerate = FeeRate::from_sat_per_vb(4).unwrap();
@@ -117,7 +118,7 @@ fn test_create_psbt_insufficient_funds_error() {
         .create_wallet_no_persist()
         .expect("valid descriptors");
 
-    let addr = wallet.reveal_next_address(KeychainKind::External);
+    let addr = wallet.reveal_next_address(KeychainKind::External).unwrap();
 
     let mut params = PsbtParams::default();
     params.change_keychain(KeychainKind::Internal);
@@ -140,8 +141,11 @@ fn test_create_psbt_maturity_height() {
         .descriptor(KeychainKind::Internal, change_desc)
         .create_wallet_no_persist()
         .expect("valid descriptors");
-    let receive_address = wallet.reveal_next_address(KeychainKind::External);
-    let send_to_address = wallet.reveal_next_address(KeychainKind::External).address;
+    let receive_address = wallet.reveal_next_address(KeychainKind::External).unwrap();
+    let send_to_address = wallet
+        .reveal_next_address(KeychainKind::External)
+        .unwrap()
+        .address;
 
     let block_1 = BlockId {
         height: 1,
@@ -218,7 +222,7 @@ fn test_create_psbt_cltv() {
     insert_checkpoint(&mut wallet, anchor.block_id);
     let op = receive_output(&mut wallet, Amount::ONE_BTC, ReceiveTo::Block(anchor));
 
-    let addr = wallet.reveal_next_address(KeychainKind::External);
+    let addr = wallet.reveal_next_address(KeychainKind::External).unwrap();
 
     // No assets fail
     {
@@ -291,7 +295,7 @@ fn test_create_psbt_cltv_timestamp() {
     // Receive coins
     let op = receive_output(&mut wallet, Amount::ONE_BTC, ReceiveTo::Mempool(1));
 
-    let addr = wallet.reveal_next_address(KeychainKind::External);
+    let addr = wallet.reveal_next_address(KeychainKind::External).unwrap();
 
     // No assets fail
     {
@@ -358,7 +362,7 @@ fn test_create_psbt_csv() {
     insert_checkpoint(&mut wallet, anchor.block_id);
     let op = receive_output(&mut wallet, Amount::ONE_BTC, ReceiveTo::Block(anchor));
 
-    let addr = wallet.reveal_next_address(KeychainKind::External);
+    let addr = wallet.reveal_next_address(KeychainKind::External).unwrap();
 
     // No assets fail
     {
@@ -412,7 +416,7 @@ fn test_create_psbt_csv() {
 #[test]
 fn test_create_psbt_fallback_sequence_applied_to_coin_selected_input() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut params = PsbtParams::default();
     params.change_keychain(KeychainKind::Internal);
     params
@@ -448,7 +452,7 @@ fn test_create_psbt_fallback_sequence_skipped_for_csv_input() {
         ReceiveTo::Block(anchor),
     );
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let rel_locktime = relative::LockTime::from_consensus(6).unwrap();
     let mut params = PsbtParams::default();
     params.change_keychain(KeychainKind::External);
@@ -467,7 +471,7 @@ fn test_create_psbt_fallback_sequence_skipped_for_csv_input() {
 fn test_create_psbt_sequence_override_manually_selected_input() {
     let (mut wallet, txid) = get_funded_wallet_wpkh();
     let utxo = OutPoint::new(txid, 0);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut params = PsbtParams::default();
     params.change_keychain(KeychainKind::Internal);
     params
@@ -484,7 +488,7 @@ fn test_create_psbt_sequence_override_manually_selected_input() {
 fn test_create_psbt_sequence_override_takes_precedence_over_fallback() {
     let (mut wallet, txid) = get_funded_wallet_wpkh();
     let utxo = OutPoint::new(txid, 0);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut params = PsbtParams::default();
     params.change_keychain(KeychainKind::Internal);
     params
@@ -519,7 +523,7 @@ fn test_create_psbt_sequence_override_csv_conflict_returns_error() {
         ReceiveTo::Block(anchor),
     );
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let rel_locktime = relative::LockTime::from_consensus(6).unwrap();
     let mut params = PsbtParams::default();
     params.change_keychain(KeychainKind::External);
@@ -560,9 +564,9 @@ fn test_replace_by_fee_replaces_descendant_fees() {
 
     // addr0 receives the confirmed funding; addr1 and addr2 are wallet change
     // addresses that tx A pays into so that B and C can spend them.
-    let addr0 = wallet.reveal_next_address(External).address;
-    let addr1 = wallet.reveal_next_address(Internal).address;
-    let addr2 = wallet.reveal_next_address(Internal).address;
+    let addr0 = wallet.reveal_next_address(External).unwrap().address;
+    let addr1 = wallet.reveal_next_address(Internal).unwrap().address;
+    let addr2 = wallet.reveal_next_address(Internal).unwrap().address;
 
     // External (non-wallet) output script used as a sink for recipients.
     let external =
@@ -683,7 +687,7 @@ fn test_replace_by_fee_confirmed_tx_error() {
         height: 100,
         hash: Hash::hash(b"100"),
     };
-    let addr = wallet.reveal_next_address(External).address;
+    let addr = wallet.reveal_next_address(External).unwrap().address;
 
     // Fund the wallet with a confirmed output.
     let funding_tx = Transaction {
@@ -745,7 +749,7 @@ fn test_replace_by_fee_no_inputs_from_original() {
         .create_wallet_no_persist()
         .expect("valid descriptors");
 
-    let addr = wallet.reveal_next_address(External).address;
+    let addr = wallet.reveal_next_address(External).unwrap().address;
 
     // Fund the wallet with an unconfirmed output.
     let funding_tx = Transaction {
@@ -864,7 +868,10 @@ fn test_replace_by_fee_conflicting_input_descendant() {
         .create_wallet_no_persist()
         .expect("valid descriptors");
 
-    let addr = wallet.reveal_next_address(KeychainKind::External).address;
+    let addr = wallet
+        .reveal_next_address(KeychainKind::External)
+        .unwrap()
+        .address;
 
     // Fund the wallet so there is a spendable UTXO.
     let funding_tx = Transaction {
@@ -984,6 +991,7 @@ fn test_create_psbt_utxo_filter() {
     let change_script = ChangeScript::from_descriptor(
         wallet
             .public_descriptor(KeychainKind::Internal)
+            .unwrap()
             .at_derivation_index(0)
             .unwrap(),
     );
@@ -1032,6 +1040,7 @@ fn test_create_psbt_no_recipients_error() {
     params.change_keychain(KeychainKind::Internal);
     let change_descriptor = wallet
         .public_descriptor(KeychainKind::Internal)
+        .unwrap()
         .at_derivation_index(0)
         .unwrap();
     params
@@ -1070,6 +1079,7 @@ fn test_create_psbt_drain_wallet_change_below_dust_error() {
 
     let change_descriptor = wallet
         .public_descriptor(KeychainKind::Internal)
+        .unwrap()
         .at_derivation_index(0)
         .unwrap();
     let mut params = PsbtParams::default();
@@ -1126,6 +1136,7 @@ fn test_replace_by_fee_drain_wallet_change_below_dust_error() {
             value: Amount::from_sat(300),
             script_pubkey: wallet
                 .peek_address(KeychainKind::External, 1)
+                .unwrap()
                 .script_pubkey(),
         }],
     };
@@ -1135,6 +1146,7 @@ fn test_replace_by_fee_drain_wallet_change_below_dust_error() {
     // The only possible output (change) falls below dust.
     let change_descriptor = wallet
         .public_descriptor(KeychainKind::Internal)
+        .unwrap()
         .at_derivation_index(0)
         .unwrap();
     let mut params = PsbtParams::default().replace_txs([original_tx]);
@@ -1161,7 +1173,10 @@ fn test_replace_tx_with_planned_input() {
         .create_wallet_no_persist()
         .expect("valid descriptors");
 
-    let addr = wallet.reveal_next_address(KeychainKind::External).address;
+    let addr = wallet
+        .reveal_next_address(KeychainKind::External)
+        .unwrap()
+        .address;
 
     // Fund the wallet with an unconfirmed output.
     let funding_tx = Transaction {
@@ -1270,7 +1285,10 @@ fn test_add_planned_psbt_input() -> anyhow::Result<()> {
         /* absolute_timelock: */ None,
     )?;
 
-    let send_to = wallet.reveal_next_address(KeychainKind::External).address;
+    let send_to = wallet
+        .reveal_next_address(KeychainKind::External)
+        .unwrap()
+        .address;
 
     // Build tx: 2-in / 2-out
     let mut params = PsbtParams::default();
@@ -1327,7 +1345,10 @@ fn test_create_psbt_custom_keychain() {
         .expect("valid descriptors");
 
     // Fund the wallet with a confirmed output on the `Receive` keychain.
-    let addr = wallet.reveal_next_address(Keychain::Receive).address;
+    let addr = wallet
+        .reveal_next_address(Keychain::Receive)
+        .unwrap()
+        .address;
     let tx = Transaction {
         version: bitcoin::transaction::Version::ONE,
         lock_time: absolute::LockTime::ZERO,
@@ -1383,6 +1404,7 @@ fn test_create_psbt_custom_keychain() {
 
     let change_spk = wallet
         .peek_address(Keychain::Change, 0)
+        .unwrap()
         .address
         .script_pubkey();
     assert!(

@@ -115,7 +115,7 @@ fn main() -> anyhow::Result<()> {
         start_load_wallet.elapsed().as_secs_f32()
     );
 
-    let address = wallet.reveal_next_address(KeychainKind::External).address;
+    let address = wallet.reveal_next_address(KeychainKind::External)?.address;
     println!("Wallet address: {address}");
 
     let balance = wallet.balance();

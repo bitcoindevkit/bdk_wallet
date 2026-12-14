@@ -37,7 +37,7 @@ fn main() -> anyhow::Result<()> {
 
     // Get a derived descriptor from the wallet to sweep funds to
     let derived_descriptor: Descriptor<DefiniteDescriptorKey> = wallet
-        .public_descriptor(KeychainKind::External)
+        .public_descriptor(KeychainKind::External)?
         .at_derivation_index(1)?;
 
     println!(
@@ -171,7 +171,7 @@ fn fund_wallet(wallet: &mut Wallet<KeychainKind>) -> anyhow::Result<()> {
 
     insert_checkpoint(wallet, anchor_block);
 
-    let addr = wallet.reveal_next_address(KeychainKind::External).address;
+    let addr = wallet.reveal_next_address(KeychainKind::External)?.address;
     let tx = bitcoin::Transaction {
         lock_time: bitcoin::absolute::LockTime::ZERO,
         version: bitcoin::transaction::Version::TWO,

@@ -66,7 +66,10 @@ pub fn new_wallet_and_funding_update(
         .create_wallet_no_persist()
         .expect("valid descriptors");
 
-    let receive_address = wallet.peek_address(KeychainKind::External, 0).address;
+    let receive_address = wallet
+        .peek_address(KeychainKind::External, 0)
+        .expect("wallet has an external keychain")
+        .address;
     let sendto_address = Address::from_str("bcrt1q3qtze4ys45tgdvguj66zrk4fu6hq3a3v9pfly5")
         .expect("address")
         .require_network(Network::Regtest)
@@ -284,7 +287,10 @@ pub fn receive_output(
     value: Amount,
     receive_to: impl Into<ReceiveTo>,
 ) -> OutPoint {
-    let addr = wallet.next_unused_address(KeychainKind::External).address;
+    let addr = wallet
+        .next_unused_address(KeychainKind::External)
+        .expect("wallet has an external keychain")
+        .address;
     receive_output_to_address(wallet, addr, value, receive_to)
 }
 

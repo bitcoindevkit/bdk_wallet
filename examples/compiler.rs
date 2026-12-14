@@ -63,11 +63,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!(
         "First derived address from the descriptor: \n{}",
-        wallet.next_unused_address(KeychainKind::External),
+        wallet.next_unused_address(KeychainKind::External)?,
     );
 
     // Lift the wallet's public descriptor to inspect its spending conditions.
-    let spending_policy = wallet.public_descriptor(KeychainKind::External).lift()?;
+    let spending_policy = wallet.public_descriptor(KeychainKind::External)?.lift()?;
     println!("The semantic spending policy: \n{spending_policy}");
 
     Ok(())

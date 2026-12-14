@@ -72,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .create_wallet(&mut conn)?;
 
         for account in [Account::Savings, Account::Spending, Account::Donations] {
-            let addr = wallet.reveal_next_address(account);
+            let addr = wallet.reveal_next_address(account)?;
             println!("   {:?} address {}: {}", account, addr.index, addr.address);
         }
 

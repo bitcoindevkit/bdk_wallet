@@ -85,6 +85,26 @@ impl<K: fmt::Debug> fmt::Display for CreateError<K> {
 
 impl<K: fmt::Debug> core::error::Error for CreateError<K> {}
 
+/// The keychain is not tracked by this [`Wallet`].
+///
+/// Returned by the [`Wallet`] methods that take a keychain, such as
+/// [`Wallet::reveal_next_address`], when the wallet holds no descriptor for it. Use
+/// [`Wallet::keychains`] to list the keychains a wallet tracks.
+///
+/// [`Wallet`]: crate::wallet::Wallet
+/// [`Wallet::reveal_next_address`]: crate::wallet::Wallet::reveal_next_address
+/// [`Wallet::keychains`]: crate::wallet::Wallet::keychains
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeychainNotFound<K>(pub K);
+
+impl<K: fmt::Debug> fmt::Display for KeychainNotFound<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "keychain {:?} is not tracked by this wallet", self.0)
+    }
+}
+
+impl<K: fmt::Debug> core::error::Error for KeychainNotFound<K> {}
+
 /// The error type when loading a [`Wallet`] from a [`ChangeSet`].
 ///
 /// [`Wallet`]: crate::wallet::Wallet
