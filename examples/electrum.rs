@@ -47,7 +47,7 @@ fn main() -> Result<(), anyhow::Error> {
             .create_wallet(&mut db)?,
     };
 
-    let address = wallet.next_unused_address(KeychainKind::External);
+    let address = wallet.next_unused_address(KeychainKind::External)?;
     wallet.persist(&mut db)?;
     println!("Generated Address: {address}");
 

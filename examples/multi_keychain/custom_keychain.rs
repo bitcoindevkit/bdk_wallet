@@ -69,10 +69,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Because the identifier carries the metadata, picking a keychain is ordinary application
     // logic rather than something the wallet has to model.
     println!();
-    let party_address = wallet.reveal_next_address(party);
+    let party_address = wallet.reveal_next_address(party)?;
     println!("Party address:     {}", party_address.address);
 
-    let donation_address = wallet.reveal_next_address(donations);
+    let donation_address = wallet.reveal_next_address(donations)?;
     println!("Donation address:  {}", donation_address.address);
 
     Ok(())

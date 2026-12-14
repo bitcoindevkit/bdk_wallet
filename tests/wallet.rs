@@ -12,7 +12,7 @@ use bdk_wallet::psbt::PsbtUtils;
 use bdk_wallet::test_utils::*;
 use bdk_wallet::{
     AddressInfo, Balance, CreateError, FinalizeInputOutcome, IndexOutOfBoundsError,
-    PersistedWallet, Update, Wallet, WalletTx,
+    KeychainNotFound, PersistedWallet, Update, Wallet, WalletTx,
 };
 use bitcoin::constants::COINBASE_MATURITY;
 use bitcoin::hashes::Hash;
@@ -60,7 +60,7 @@ fn test_error_external_and_internal_are_the_same() {
 #[test]
 fn test_descriptor_checksum() {
     let (wallet, _) = get_funded_wallet_wpkh();
-    let checksum = wallet.descriptor_checksum(KeychainKind::External);
+    let checksum = wallet.descriptor_checksum(KeychainKind::External).unwrap();
     assert_eq!(checksum.len(), 8);
 
     let raw_descriptor = wallet
@@ -188,6 +188,7 @@ fn test_create_tx_recipient_amount_overflow() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let mut builder = wallet.build_tx();
     builder
@@ -207,6 +208,7 @@ fn test_create_tx_single_recipient_and_fee_overflow() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let mut builder = wallet.build_tx();
     builder.add_recipient(recipient, Amount::MAX);
@@ -219,6 +221,7 @@ fn test_create_tx_absolute_fee_overflow() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let mut builder = wallet.build_tx();
     builder
@@ -233,6 +236,7 @@ fn test_create_tx_fee_rate_overflow() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let mut builder = wallet.build_tx();
     builder
@@ -247,6 +251,7 @@ fn test_create_tx_fee_rounding_overflow() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let amount = Amount::from_sat(1_000);
     let tx = Transaction {
@@ -275,6 +280,7 @@ fn test_create_tx_near_max_recipient() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let mut builder = wallet.build_tx();
     builder
@@ -289,6 +295,7 @@ fn test_create_tx_excessive_fee_rate() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let mut builder = wallet.build_tx();
     builder
@@ -307,6 +314,7 @@ fn test_create_tx_target_above_max_money() {
         let (mut wallet, _) = get_funded_wallet_wpkh();
         let recipient = wallet
             .peek_address(KeychainKind::External, 0)
+            .unwrap()
             .script_pubkey();
         let mut builder = wallet.build_tx();
         builder.add_recipient(recipient, amount).fee_absolute(fee);
@@ -320,6 +328,7 @@ fn test_create_tx_recipient_and_absolute_fee_max_money() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let recipient = wallet
         .peek_address(KeychainKind::External, 0)
+        .unwrap()
         .script_pubkey();
     let amount = Amount::from_sat(1_000);
     let mut builder = wallet.build_tx();
@@ -345,7 +354,7 @@ fn test_create_tx_empty_recipients() {
 #[should_panic(expected = "NoUtxosSelected")]
 fn test_create_tx_manually_selected_empty_utxos() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -356,7 +365,7 @@ fn test_create_tx_manually_selected_empty_utxos() {
 #[test]
 fn test_create_tx_version_0() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -367,7 +376,7 @@ fn test_create_tx_version_0() {
 #[test]
 fn test_create_tx_version_1_csv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -378,7 +387,7 @@ fn test_create_tx_version_1_csv() {
 #[test]
 fn test_create_tx_custom_version() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -392,7 +401,7 @@ fn test_create_tx_custom_version() {
 fn test_create_tx_default_locktime_is_last_sync_height() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -405,7 +414,7 @@ fn test_create_tx_default_locktime_is_last_sync_height() {
 #[test]
 fn test_create_tx_fee_sniping_locktime_last_sync() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
 
@@ -421,7 +430,7 @@ fn test_create_tx_fee_sniping_locktime_last_sync() {
 #[test]
 fn test_create_tx_default_locktime_cltv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_cltv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -433,7 +442,7 @@ fn test_create_tx_default_locktime_cltv() {
 fn test_create_tx_locktime_cltv_timestamp() {
     let descriptor = get_test_single_sig_cltv_timestamp();
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let mut psbt = builder.finish().unwrap();
@@ -450,7 +459,7 @@ fn test_create_tx_locktime_cltv_timestamp() {
 #[test]
 fn test_create_tx_custom_locktime() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -467,7 +476,7 @@ fn test_create_tx_custom_locktime() {
 #[test]
 fn test_create_tx_custom_locktime_compatible_with_cltv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_cltv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -480,7 +489,7 @@ fn test_create_tx_custom_locktime_compatible_with_cltv() {
 #[test]
 fn test_create_tx_custom_locktime_incompatible_with_cltv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_cltv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -494,7 +503,7 @@ fn test_create_tx_custom_locktime_incompatible_with_cltv() {
 fn test_create_tx_custom_csv() {
     // desc: wsh(and_v(v:pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW),older(6)))
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .set_exact_sequence(Sequence(42))
@@ -507,7 +516,7 @@ fn test_create_tx_custom_csv() {
 #[test]
 fn test_create_tx_no_rbf_csv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -518,7 +527,7 @@ fn test_create_tx_no_rbf_csv() {
 #[test]
 fn test_create_tx_incompatible_csv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -531,7 +540,7 @@ fn test_create_tx_incompatible_csv() {
 #[test]
 fn test_create_tx_with_default_rbf_csv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -543,7 +552,7 @@ fn test_create_tx_with_default_rbf_csv() {
 #[test]
 fn test_create_tx_no_rbf_cltv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_cltv());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     builder.set_exact_sequence(Sequence(0xFFFFFFFE));
@@ -555,7 +564,7 @@ fn test_create_tx_no_rbf_cltv() {
 #[test]
 fn test_create_tx_custom_rbf_sequence() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -568,7 +577,7 @@ fn test_create_tx_custom_rbf_sequence() {
 #[test]
 fn test_create_tx_change_policy() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -592,7 +601,7 @@ fn test_create_tx_change_policy() {
 #[test]
 fn test_create_tx_default_sequence() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -603,7 +612,7 @@ fn test_create_tx_default_sequence() {
 #[test]
 fn test_create_tx_drain_wallet_and_drain_to() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -622,7 +631,7 @@ fn test_create_tx_drain_wallet_and_drain_to_and_with_recipient() {
     let addr = Address::from_str("2N4eQYCbKUHCCTUjBJeHcJp9ok6J2GZsTDt")
         .unwrap()
         .assume_checked();
-    let drain_addr = wallet.next_unused_address(KeychainKind::External);
+    let drain_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(20_000))
@@ -648,7 +657,7 @@ fn test_create_tx_drain_wallet_and_drain_to_and_with_recipient() {
 #[test]
 fn test_create_tx_drain_to_and_utxos() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let utxos: Vec<_> = wallet.list_unspent().map(|u| u.outpoint).collect();
     let mut builder = wallet.build_tx();
     builder
@@ -669,7 +678,7 @@ fn test_create_tx_drain_to_and_utxos() {
 #[should_panic(expected = "NoRecipients")]
 fn test_create_tx_drain_to_no_drain_wallet_no_utxos() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let drain_addr = wallet.next_unused_address(KeychainKind::External);
+    let drain_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(drain_addr.script_pubkey());
     builder.finish().unwrap();
@@ -678,7 +687,7 @@ fn test_create_tx_drain_to_no_drain_wallet_no_utxos() {
 #[test]
 fn test_create_tx_default_fee_rate() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -690,7 +699,7 @@ fn test_create_tx_default_fee_rate() {
 #[test]
 fn test_create_tx_custom_fee_rate() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -704,7 +713,7 @@ fn test_create_tx_custom_fee_rate() {
 #[test]
 fn test_legacy_create_tx_custom_fee_rate() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_pkh());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -718,7 +727,7 @@ fn test_legacy_create_tx_custom_fee_rate() {
 #[test]
 fn test_create_tx_absolute_fee() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -738,7 +747,7 @@ fn test_create_tx_absolute_fee() {
 #[test]
 fn test_legacy_create_tx_absolute_fee() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_pkh());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -758,7 +767,7 @@ fn test_legacy_create_tx_absolute_fee() {
 #[test]
 fn test_create_tx_absolute_zero_fee() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -778,7 +787,7 @@ fn test_create_tx_absolute_zero_fee() {
 #[test]
 fn test_legacy_create_tx_absolute_zero_fee() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_pkh());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -799,7 +808,7 @@ fn test_legacy_create_tx_absolute_zero_fee() {
 #[should_panic(expected = "InsufficientFunds")]
 fn test_create_tx_absolute_high_fee() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -812,7 +821,7 @@ fn test_create_tx_absolute_high_fee() {
 #[should_panic(expected = "InsufficientFunds")]
 fn test_legacy_create_tx_absolute_high_fee() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_pkh());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -827,7 +836,7 @@ fn test_create_tx_add_change() {
     let seed = [0; 32];
     let mut rng: StdRng = SeedableRng::from_seed(seed);
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -846,7 +855,7 @@ fn test_create_tx_add_change() {
 #[test]
 fn test_create_tx_skip_change_dust() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(49_800));
     let psbt = builder.finish().unwrap();
@@ -861,7 +870,7 @@ fn test_create_tx_skip_change_dust() {
 #[should_panic(expected = "InsufficientFunds")]
 fn test_create_tx_drain_to_dust_amount() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     // very high fee rate, so that the only output would be below dust
     let mut builder = wallet.build_tx();
     builder
@@ -874,7 +883,7 @@ fn test_create_tx_drain_to_dust_amount() {
 #[test]
 fn test_create_tx_ordering_respected() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let bip69_txin_cmp = |tx_a: &TxIn, tx_b: &TxIn| {
         let project_outpoint = |t: &TxIn| (t.previous_output.txid, t.previous_output.vout);
@@ -912,7 +921,7 @@ fn test_create_tx_ordering_respected() {
 #[test]
 fn test_create_tx_default_sighash() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(30_000));
     let psbt = builder.finish().unwrap();
@@ -923,7 +932,7 @@ fn test_create_tx_default_sighash() {
 #[test]
 fn test_legacy_create_tx_default_sighash() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_pkh());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(30_000));
     let psbt = builder.finish().unwrap();
@@ -934,7 +943,7 @@ fn test_legacy_create_tx_default_sighash() {
 #[test]
 fn test_create_tx_custom_sighash() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(30_000))
@@ -950,7 +959,7 @@ fn test_create_tx_custom_sighash() {
 #[test]
 fn test_legacy_create_tx_custom_sighash() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_pkh());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(30_000))
@@ -971,7 +980,7 @@ fn test_create_tx_input_hd_keypaths() {
     let (mut wallet, _) = get_funded_wallet_single(
         "wpkh([d34db33f/44'/0'/0']tpubDEnoLuPdBep9bzw5LoGYpsxUQYheRQ9gcgrJhJEcdKFB9cWQRyYmkCyRoTqeD4tJYiVVgt6A3rN6rWn9RYhR9sBsGxji29LYWHuKKbdb1ev/0/*)",
     );
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -995,7 +1004,7 @@ fn test_create_tx_output_hd_keypaths() {
         "wpkh([d34db33f/44'/0'/0']tpubDEnoLuPdBep9bzw5LoGYpsxUQYheRQ9gcgrJhJEcdKFB9cWQRyYmkCyRoTqeD4tJYiVVgt6A3rN6rWn9RYhR9sBsGxji29LYWHuKKbdb1ev/0/*)",
     );
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -1017,7 +1026,7 @@ fn test_create_tx_set_redeem_script_p2sh() {
 
     let (mut wallet, _) =
         get_funded_wallet_single("sh(pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW))");
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -1040,7 +1049,7 @@ fn test_create_tx_set_witness_script_p2wsh() {
 
     let (mut wallet, _) =
         get_funded_wallet_single("wsh(pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW))");
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -1062,7 +1071,7 @@ fn test_create_tx_set_redeem_witness_script_p2wsh_p2sh() {
     let (mut wallet, _) = get_funded_wallet_single(
         "sh(wsh(pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW)))",
     );
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -1080,7 +1089,7 @@ fn test_create_tx_set_redeem_witness_script_p2wsh_p2sh() {
 fn test_create_tx_non_witness_utxo() {
     let (mut wallet, _) =
         get_funded_wallet_single("sh(pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW))");
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -1093,7 +1102,7 @@ fn test_create_tx_non_witness_utxo() {
 fn test_create_tx_only_witness_utxo() {
     let (mut wallet, _) =
         get_funded_wallet_single("wsh(pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW))");
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -1109,7 +1118,7 @@ fn test_create_tx_only_witness_utxo() {
 fn test_create_tx_shwpkh_has_witness_utxo() {
     let (mut wallet, _) =
         get_funded_wallet_single("sh(wpkh(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW))");
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -1121,7 +1130,7 @@ fn test_create_tx_shwpkh_has_witness_utxo() {
 fn test_create_tx_both_non_witness_utxo_and_witness_utxo_default() {
     let (mut wallet, _) =
         get_funded_wallet_single("wsh(pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW))");
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let psbt = builder.finish().unwrap();
@@ -1138,6 +1147,7 @@ fn test_create_tx_add_utxo() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -1185,6 +1195,7 @@ fn test_create_tx_manually_selected_insufficient() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -1246,6 +1257,7 @@ fn test_create_tx_condition_no_csv() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(50_000),
         }],
@@ -1315,7 +1327,7 @@ fn test_create_tx_global_xpubs_with_origin() {
     let (mut wallet, _) = get_funded_wallet_single(
         "wpkh([73756c7f/48'/0'/0'/2']tpubDCKxNyM3bLgbEX13Mcd8mYxbVg9ajDkWXMh29hMWBurKfVmBfWAM96QVP3zaUcN51HvkZ3ar4VwP82kC8JZhhux8vFQoJintSpVBwpFvyU3/0/*)",
     );
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -1445,7 +1457,7 @@ fn test_create_tx_increment_change_index() {
             test.name,
         );
         assert_eq!(
-            wallet.next_unused_address(change_keychain).index,
+            wallet.next_unused_address(change_keychain).unwrap().index,
             exp_next_unused,
             "next unused index test {}",
             test.name,
@@ -1471,7 +1483,7 @@ fn test_create_tx_global_xpubs_origin_missing() {
     let (mut wallet, _) = get_funded_wallet_single(
         "wpkh(tpubDCKxNyM3bLgbEX13Mcd8mYxbVg9ajDkWXMh29hMWBurKfVmBfWAM96QVP3zaUcN51HvkZ3ar4VwP82kC8JZhhux8vFQoJintSpVBwpFvyU3/0/*)",
     );
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -1485,7 +1497,7 @@ fn test_create_tx_global_xpubs_master_without_origin() {
     let (mut wallet, _) = get_funded_wallet_single(
         "wpkh(tpubD6NzVbkrYhZ4Y55A58Gv9RSNF5hy84b5AJqYy7sCcjFrkcLpPre8kmgfit6kY1Zs3BLgeypTDBZJM222guPpdz7Cup5yzaMu62u7mYGbwFL/0/*)",
     );
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
@@ -1536,7 +1548,7 @@ fn test_fee_amount_negative_drain_val() {
 fn test_sign_single_xprv() {
     let descriptor = "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -1559,7 +1571,7 @@ fn test_sign_both_keychains() {
     let signer = KeyMapWrapper::from(keymap);
 
     let latest_block = wallet.latest_checkpoint().block_id();
-    let internal_addr = wallet.next_unused_address(KeychainKind::Internal);
+    let internal_addr = wallet.next_unused_address(KeychainKind::Internal).unwrap();
     receive_output_to_address(
         &mut wallet,
         internal_addr.address,
@@ -1569,7 +1581,7 @@ fn test_sign_both_keychains() {
             confirmation_time: 0,
         },
     );
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -1588,7 +1600,7 @@ fn test_sign_both_keychains() {
 fn test_sign_single_xprv_with_master_fingerprint_and_path() {
     let descriptor = "wpkh([d34db33f/84h/1h/0h]tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -1606,7 +1618,7 @@ fn test_sign_single_xprv_with_master_fingerprint_and_path() {
 fn test_sign_single_xprv_bip44_path() {
     let descriptor = "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/44'/0'/0'/0/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -1624,7 +1636,7 @@ fn test_sign_single_xprv_bip44_path() {
 fn test_sign_single_xprv_sh_wpkh() {
     let descriptor = "sh(wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*))";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -1642,7 +1654,7 @@ fn test_sign_single_xprv_sh_wpkh() {
 fn test_sign_single_wif() {
     let descriptor = "wpkh(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -1732,7 +1744,7 @@ fn test_try_finalize_psbt_outcomes() {
         let descriptor = get_test_wpkh();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
         let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.drain_to(addr.script_pubkey()).drain_wallet();
         let mut psbt = builder.finish().unwrap();
@@ -1780,7 +1792,7 @@ fn test_try_finalize_psbt_outcomes() {
 
     {
         let (mut wallet, _) = get_funded_wallet_single(get_test_wpkh());
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
         let mut psbt = builder.finish().unwrap();
@@ -1821,7 +1833,7 @@ fn test_try_finalize_psbt_preserves_opaque_input_fields() {
     let descriptor = get_test_wpkh();
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
     let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -1864,7 +1876,7 @@ fn test_try_finalize_psbt_preserves_opaque_input_fields() {
 fn test_try_finalize_psbt_returns_index_out_of_bounds_for_malformed_psbt() {
     {
         let (mut wallet, _) = get_funded_wallet_single(get_test_wpkh());
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.drain_to(addr.script_pubkey()).drain_wallet();
         let mut psbt = builder.finish().unwrap();
@@ -1880,7 +1892,7 @@ fn test_try_finalize_psbt_returns_index_out_of_bounds_for_malformed_psbt() {
         let descriptor = get_test_wpkh();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
         let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.drain_to(addr.script_pubkey()).drain_wallet();
         let mut psbt = builder.finish().unwrap();
@@ -1907,7 +1919,7 @@ fn test_try_finalize_psbt_uses_psbt_timelocks() {
         let descriptor = get_test_single_sig_cltv();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
         let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
         let mut psbt = builder.finish().unwrap();
@@ -1939,7 +1951,7 @@ fn test_try_finalize_psbt_uses_psbt_timelocks() {
         let descriptor = get_test_single_sig_csv();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
         let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
         let mut psbt = builder.finish().unwrap();
@@ -1974,7 +1986,7 @@ fn test_sign_nonstandard_sighash() {
 
     let descriptor = "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -2016,6 +2028,7 @@ fn test_unused_address() {
     assert_eq!(
         wallet
             .next_unused_address(KeychainKind::External)
+            .unwrap()
             .to_string(),
         "tb1q6yn66vajcctph75pvylgkksgpp6nq04ppwct9a"
     );
@@ -2043,6 +2056,7 @@ fn test_next_unused_address() {
     assert_eq!(
         wallet
             .next_unused_address(KeychainKind::External)
+            .unwrap()
             .to_string(),
         "tb1q6yn66vajcctph75pvylgkksgpp6nq04ppwct9a"
     );
@@ -2051,6 +2065,7 @@ fn test_next_unused_address() {
     assert_eq!(
         wallet
             .next_unused_address(KeychainKind::External)
+            .unwrap()
             .to_string(),
         "tb1q6yn66vajcctph75pvylgkksgpp6nq04ppwct9a"
     );
@@ -2058,11 +2073,11 @@ fn test_next_unused_address() {
 
     // test mark used / unused
     assert!(wallet.mark_used(KeychainKind::External, 0));
-    let next_unused_addr = wallet.next_unused_address(KeychainKind::External);
+    let next_unused_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     assert_eq!(next_unused_addr.index, 1);
 
     assert!(wallet.unmark_used(KeychainKind::External, 0));
-    let next_unused_addr = wallet.next_unused_address(KeychainKind::External);
+    let next_unused_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     assert_eq!(next_unused_addr.index, 0);
 
     // use the above address
@@ -2071,6 +2086,7 @@ fn test_next_unused_address() {
     assert_eq!(
         wallet
             .next_unused_address(KeychainKind::External)
+            .unwrap()
             .to_string(),
         "tb1q4er7kxx6sssz3q7qp7zsqsdx4erceahhax77d7"
     );
@@ -2091,17 +2107,26 @@ fn test_peek_address_at_index() {
         .expect("valid descriptors");
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 1).to_string(),
+        wallet
+            .peek_address(KeychainKind::External, 1)
+            .unwrap()
+            .to_string(),
         "tb1q4er7kxx6sssz3q7qp7zsqsdx4erceahhax77d7"
     );
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 0).to_string(),
+        wallet
+            .peek_address(KeychainKind::External, 0)
+            .unwrap()
+            .to_string(),
         "tb1q6yn66vajcctph75pvylgkksgpp6nq04ppwct9a"
     );
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 2).to_string(),
+        wallet
+            .peek_address(KeychainKind::External, 2)
+            .unwrap()
+            .to_string(),
         "tb1qzntf2mqex4ehwkjlfdyy3ewdlk08qkvkvrz7x2"
     );
 
@@ -2109,6 +2134,7 @@ fn test_peek_address_at_index() {
     assert_eq!(
         wallet
             .reveal_next_address(KeychainKind::External)
+            .unwrap()
             .to_string(),
         "tb1q6yn66vajcctph75pvylgkksgpp6nq04ppwct9a"
     );
@@ -2116,6 +2142,7 @@ fn test_peek_address_at_index() {
     assert_eq!(
         wallet
             .reveal_next_address(KeychainKind::External)
+            .unwrap()
             .to_string(),
         "tb1q4er7kxx6sssz3q7qp7zsqsdx4erceahhax77d7"
     );
@@ -2131,17 +2158,26 @@ fn test_peek_address_at_index_not_derivable() {
         .expect("valid descriptors");
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 1).to_string(),
+        wallet
+            .peek_address(KeychainKind::External, 1)
+            .unwrap()
+            .to_string(),
         "tb1q4er7kxx6sssz3q7qp7zsqsdx4erceahhax77d7"
     );
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 0).to_string(),
+        wallet
+            .peek_address(KeychainKind::External, 0)
+            .unwrap()
+            .to_string(),
         "tb1q4er7kxx6sssz3q7qp7zsqsdx4erceahhax77d7"
     );
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 2).to_string(),
+        wallet
+            .peek_address(KeychainKind::External, 2)
+            .unwrap()
+            .to_string(),
         "tb1q4er7kxx6sssz3q7qp7zsqsdx4erceahhax77d7"
     );
 }
@@ -2157,7 +2193,7 @@ fn test_returns_index_and_address() {
 
     // new index 0
     assert_eq!(
-        wallet.reveal_next_address(KeychainKind::External),
+        wallet.reveal_next_address(KeychainKind::External).unwrap(),
         AddressInfo {
             index: 0,
             address: Address::from_str("tb1q6yn66vajcctph75pvylgkksgpp6nq04ppwct9a")
@@ -2169,7 +2205,7 @@ fn test_returns_index_and_address() {
 
     // new index 1
     assert_eq!(
-        wallet.reveal_next_address(KeychainKind::External),
+        wallet.reveal_next_address(KeychainKind::External).unwrap(),
         AddressInfo {
             index: 1,
             address: Address::from_str("tb1q4er7kxx6sssz3q7qp7zsqsdx4erceahhax77d7")
@@ -2181,7 +2217,7 @@ fn test_returns_index_and_address() {
 
     // peek index 25
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 25),
+        wallet.peek_address(KeychainKind::External, 25).unwrap(),
         AddressInfo {
             index: 25,
             address: Address::from_str("tb1qsp7qu0knx3sl6536dzs0703u2w2ag6ppl9d0c2")
@@ -2193,7 +2229,7 @@ fn test_returns_index_and_address() {
 
     // new index 2
     assert_eq!(
-        wallet.reveal_next_address(KeychainKind::External),
+        wallet.reveal_next_address(KeychainKind::External).unwrap(),
         AddressInfo {
             index: 2,
             address: Address::from_str("tb1qzntf2mqex4ehwkjlfdyy3ewdlk08qkvkvrz7x2")
@@ -2226,7 +2262,7 @@ fn test_get_address() {
         .expect("valid descriptors");
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::External, 0),
+        wallet.peek_address(KeychainKind::External, 0).unwrap(),
         AddressInfo {
             index: 0,
             address: Address::from_str("bcrt1qrhgaqu0zvf5q2d0gwwz04w0dh0cuehhqvzpp4w")
@@ -2237,7 +2273,7 @@ fn test_get_address() {
     );
 
     assert_eq!(
-        wallet.peek_address(KeychainKind::Internal, 0),
+        wallet.peek_address(KeychainKind::Internal, 0).unwrap(),
         AddressInfo {
             index: 0,
             address: Address::from_str("bcrt1q0ue3s5y935tw7v3gmnh36c5zzsaw4n9c9smq79")
@@ -2258,7 +2294,11 @@ fn test_reveal_addresses() {
         .expect("valid descriptors");
     let keychain = KeychainKind::External;
 
-    let last_revealed_addr = wallet.reveal_addresses_to(keychain, 9).last().unwrap();
+    let last_revealed_addr = wallet
+        .reveal_addresses_to(keychain, 9)
+        .unwrap()
+        .last()
+        .unwrap();
     assert_eq!(wallet.derivation_index(keychain), Some(9));
 
     let unused_addrs = wallet.list_unused_addresses(keychain).collect::<Vec<_>>();
@@ -2266,7 +2306,7 @@ fn test_reveal_addresses() {
     assert_eq!(unused_addrs.last().unwrap(), &last_revealed_addr);
 
     // revealing to an already revealed index returns nothing
-    let mut already_revealed = wallet.reveal_addresses_to(keychain, 9);
+    let mut already_revealed = wallet.reveal_addresses_to(keychain, 9).unwrap();
     assert!(already_revealed.next().is_none());
 }
 
@@ -2285,10 +2325,16 @@ fn test_get_address_no_reuse() {
     let mut used_set = HashSet::new();
 
     (0..3).for_each(|_| {
-        let external_addr = wallet.reveal_next_address(KeychainKind::External).address;
+        let external_addr = wallet
+            .reveal_next_address(KeychainKind::External)
+            .unwrap()
+            .address;
         assert!(used_set.insert(external_addr));
 
-        let internal_addr = wallet.reveal_next_address(KeychainKind::Internal).address;
+        let internal_addr = wallet
+            .reveal_next_address(KeychainKind::Internal)
+            .unwrap()
+            .address;
         assert!(used_set.insert(internal_addr));
     });
 }
@@ -2297,7 +2343,7 @@ fn test_get_address_no_reuse() {
 fn test_taproot_psbt_populate_tap_key_origins() {
     let (desc, change_desc) = get_test_tr_single_sig_xprv_and_change_desc();
     let (mut wallet, _) = get_funded_wallet(desc, change_desc);
-    let addr = wallet.reveal_next_address(KeychainKind::External);
+    let addr = wallet.reveal_next_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
@@ -2332,7 +2378,7 @@ fn test_taproot_psbt_populate_tap_key_origins() {
 #[test]
 fn test_taproot_psbt_populate_tap_key_origins_repeated_key() {
     let (mut wallet, _) = get_funded_wallet(get_test_tr_repeated_key(), get_test_tr_single_sig());
-    let addr = wallet.reveal_next_address(KeychainKind::External);
+    let addr = wallet.reveal_next_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder
@@ -2395,7 +2441,7 @@ fn test_taproot_psbt_input_tap_tree() {
     use bitcoin::taproot;
 
     let (mut wallet, _) = get_funded_wallet_single(get_test_tr_with_taptree());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
@@ -2439,7 +2485,7 @@ fn test_taproot_psbt_input_tap_tree() {
 fn test_taproot_sign_missing_witness_utxo() {
     let descriptor = get_test_tr_single_sig();
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -2468,7 +2514,7 @@ fn test_taproot_sign_missing_witness_utxo() {
 fn test_taproot_sign_using_non_witness_utxo() {
     let descriptor = get_test_tr_single_sig();
     let (mut wallet, prev_txid) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();
@@ -2491,7 +2537,7 @@ fn test_taproot_sign_using_non_witness_utxo() {
 }
 
 fn test_spend_from_wallet(mut wallet: Wallet<KeychainKind>, descriptor: &str) {
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
@@ -2532,7 +2578,7 @@ fn test_taproot_sign_derive_index_from_psbt() {
     let change_descriptor = get_test_tr_single_sig();
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
@@ -2559,7 +2605,7 @@ fn test_taproot_sign_derive_index_from_psbt() {
 fn test_taproot_sign_explicit_sighash_all() {
     let descriptor = get_test_tr_single_sig();
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -2581,7 +2627,7 @@ fn test_taproot_sign_non_default_sighash() {
 
     let descriptor = get_test_tr_single_sig();
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder
         .drain_to(addr.script_pubkey())
@@ -2630,6 +2676,7 @@ fn test_spend_coinbase() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -2737,7 +2784,7 @@ fn test_spend_coinbase() {
 fn test_allow_dust_limit() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_cltv());
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
 
@@ -2765,7 +2812,7 @@ fn test_fee_rate_sign_high_r() {
     let descriptor = "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
     let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let fee_rate = FeeRate::from_sat_per_vb_u32(1);
     let mut builder = wallet.build_tx();
     let mut data = PushBytesBuf::try_from(vec![0]).unwrap();
@@ -2815,7 +2862,7 @@ fn test_taproot_load_descriptor_duplicated_keys() {
     // Having the same key in multiple taproot leaves is safe and should be accepted by BDK
 
     let (wallet, _) = get_funded_wallet_single(get_test_tr_dup_keys());
-    let addr = wallet.peek_address(KeychainKind::External, 0);
+    let addr = wallet.peek_address(KeychainKind::External, 0).unwrap();
 
     assert_eq!(
         addr.to_string(),
@@ -2848,6 +2895,7 @@ fn test_keychains_with_overlapping_spks() {
 
     let addr = wallet
         .reveal_addresses_to(KeychainKind::External, 1)
+        .unwrap()
         .last()
         .unwrap()
         .address;
@@ -3009,6 +3057,7 @@ fn test_tx_ordering_untouched_preserves_insertion_ordering() {
     let (mut wallet, txid) = get_funded_wallet_wpkh();
     let script_pubkey = wallet
         .next_unused_address(KeychainKind::External)
+        .unwrap()
         .address
         .script_pubkey();
     let tx1 = Transaction {
@@ -3093,7 +3142,10 @@ fn test_tx_ordering_untouched_preserves_insertion_ordering_bnb_success() {
         ReceiveTo::Mempool(100),
     );
 
-    let send_to = wallet.next_unused_address(KeychainKind::External).address;
+    let send_to = wallet
+        .next_unused_address(KeychainKind::External)
+        .unwrap()
+        .address;
     let mut tx_builder = wallet.build_tx();
     tx_builder
         .add_utxo(outpoint_0)
@@ -3155,7 +3207,7 @@ fn test_create_and_spend_from_truc_tx() -> anyhow::Result<()> {
     // transaction can spend outputs from confirmed TRUC transactions" See, rule #2: https://github.com/bitcoin/bips/blob/master/bip-0431.mediawiki#specification
 
     // create txA (TRUC)
-    let recv_addr = wallet.next_unused_address(KeychainKind::External);
+    let recv_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.add_recipient(recv_addr.script_pubkey(), Amount::from_sat(125_000));
@@ -3184,7 +3236,7 @@ fn test_create_and_spend_from_truc_tx() -> anyhow::Result<()> {
     );
 
     // create txB (non-TRUC)
-    let recv_addr = wallet.next_unused_address(KeychainKind::External);
+    let recv_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.add_recipient(recv_addr.script_pubkey(), Amount::from_sat(125_000));
@@ -3217,7 +3269,7 @@ fn test_create_and_spend_from_truc_tx() -> anyhow::Result<()> {
     );
 
     // create txC (TRUC)
-    let recv_addr = wallet.next_unused_address(KeychainKind::External);
+    let recv_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.add_recipient(recv_addr.script_pubkey(), Amount::from_sat(200_000));
@@ -3248,7 +3300,7 @@ fn test_create_and_spend_from_truc_tx() -> anyhow::Result<()> {
     );
 
     // create txD (non-TRUC)
-    let recv_addr = wallet.next_unused_address(KeychainKind::External);
+    let recv_addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let mut builder = wallet.build_tx();
     builder.add_recipient(recv_addr.script_pubkey(), Amount::from_sat(400_000));
@@ -3279,7 +3331,7 @@ fn test_finalize_psbt_requires_locktime_for_cltv() {
     };
     insert_checkpoint(&mut wallet, block);
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let mut psbt = builder.finish().unwrap();
@@ -3313,7 +3365,7 @@ fn test_finalize_psbt_requires_sequence_for_csv() {
     };
     insert_checkpoint(&mut wallet, block);
 
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let mut psbt = builder.finish().unwrap();
@@ -3343,7 +3395,7 @@ fn test_finalize_psbt_unconfirmed_tx_with_older_branch() {
         .descriptor(KeychainKind::External, get_test_a_or_b_plus_csv())
         .create_wallet_no_persist()
         .unwrap();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
 
     let funding_tx = Transaction {
         output: vec![TxOut {
@@ -3386,7 +3438,7 @@ fn test_create_tx_mixed_timelock_units_across_keychains() {
             .descriptor(KeychainKind::Internal, internal)
             .create_wallet_no_persist()
             .unwrap();
-        let address = wallet.next_unused_address(KeychainKind::External);
+        let address = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.add_recipient(address.script_pubkey(), Amount::from_sat(1_000));
 
@@ -3407,11 +3459,12 @@ fn test_create_tx_policy_lift_failure() {
     assert!(
         wallet
             .public_descriptor(KeychainKind::External)
+            .unwrap()
             .lift()
             .is_err()
     );
 
-    let address = wallet.next_unused_address(KeychainKind::External);
+    let address = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(address.script_pubkey(), Amount::from_sat(1_000));
 
@@ -3464,12 +3517,62 @@ fn test_sync_requests_are_generic_over_keychain() {
     );
 
     // A sync covers exactly the revealed spks, across all keychains.
-    let _ = wallet.reveal_addresses_to(SyncKeychain::Receive, 2); // indices 0..=2
-    let _ = wallet.reveal_next_address(SyncKeychain::Cold); // index 0
+    let _ = wallet
+        .reveal_addresses_to(SyncKeychain::Receive, 2)
+        .unwrap(); // indices 0..=2
+    let _ = wallet.reveal_next_address(SyncKeychain::Cold).unwrap(); // index 0
     let request = wallet.start_sync_with_revealed_spks_at(0).build();
     assert_eq!(
         request.progress().total_spks(),
         4,
         "sync must cover the 3 revealed receive spks and the 1 revealed cold spk"
+    );
+}
+
+/// Methods that take a keychain return `KeychainNotFound` for a keychain the wallet does not track,
+/// and stage nothing.
+#[test]
+fn test_unknown_keychain_returns_error() {
+    let mut wallet = Wallet::create(Network::Regtest)
+        .descriptor(KeychainKind::External, get_test_wpkh())
+        .create_wallet_no_persist()
+        .expect("valid descriptors");
+    let _ = wallet.take_staged();
+    let missing = KeychainKind::Internal;
+    let err = KeychainNotFound(missing);
+
+    assert_eq!(wallet.peek_address(missing, 0), Err(err));
+    assert_eq!(wallet.reveal_next_address(missing), Err(err));
+    assert_eq!(wallet.next_unused_address(missing), Err(err));
+    assert_eq!(wallet.reveal_addresses_to(missing, 5).err(), Some(err));
+    assert_eq!(wallet.unbounded_spk_iter(missing).err(), Some(err));
+    assert_eq!(wallet.public_descriptor(missing), Err(err));
+    assert_eq!(wallet.next_derivation_index(missing), Err(err));
+    assert_eq!(wallet.descriptor_checksum(missing), Err(err));
+    assert!(
+        wallet.staged().is_none(),
+        "a failed call must not stage changes"
+    );
+
+    // The keychain the wallet does track still works.
+    assert!(wallet.reveal_next_address(KeychainKind::External).is_ok());
+    assert!(wallet.staged().is_some());
+}
+
+/// The same holds for a custom keychain type.
+#[test]
+fn test_unknown_custom_keychain_returns_error() {
+    let mut wallet = Wallet::create(Network::Regtest)
+        .descriptor(SyncKeychain::Receive, get_test_wpkh())
+        .create_wallet_no_persist()
+        .expect("valid descriptors");
+
+    assert_eq!(
+        wallet.reveal_next_address(SyncKeychain::Cold),
+        Err(KeychainNotFound(SyncKeychain::Cold))
+    );
+    assert_eq!(
+        KeychainNotFound(SyncKeychain::Cold).to_string(),
+        "keychain Cold is not tracked by this wallet"
     );
 }

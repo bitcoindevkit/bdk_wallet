@@ -101,7 +101,7 @@ use {
 // re-exports
 pub use bdk_chain::Balance;
 pub use changeset::ChangeSet;
-pub use error::{CreateError, LoadError, LoadMismatch};
+pub use error::{CreateError, KeychainNotFound, LoadError, LoadMismatch};
 pub use event::*;
 pub use params::*;
 pub use persisted::*;
@@ -436,12 +436,20 @@ where
     ///
     /// This panics when the caller requests for an address of derivation index greater than the
     /// [BIP32](https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki) max index.
-    pub fn peek_address(&self, keychain: K, mut index: u32) -> AddressInfo<K> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`.
+    pub fn peek_address(
+        &self,
+        keychain: K,
+        mut index: u32,
+    ) -> Result<AddressInfo<K>, KeychainNotFound<K>> {
         let mut spk_iter = self
             .tx_graph
             .index
             .unbounded_spk_iter(keychain.clone())
-            .expect("keychain must exist");
+            .ok_or_else(|| KeychainNotFound(keychain.clone()))?;
         if !spk_iter.descriptor().has_wildcard() {
             index = 0;
         }
@@ -449,11 +457,11 @@ where
             .nth(index as usize)
             .expect("derivation index is out of bounds");
 
-        AddressInfo {
+        Ok(AddressInfo {
             index,
             address: Address::from_script(&spk, self.network).expect("must have address form"),
-            keychain: keychain.clone(),
-        }
+            keychain,
+        })
     }
 
     /// Attempt to reveal the next address of the given `keychain`.
@@ -474,30 +482,36 @@ where
     ///     .load_wallet(&mut conn)
     ///     .expect("database is okay")
     ///     .expect("database has data");
-    /// let next_address = wallet.reveal_next_address(KeychainKind::External);
+    /// let next_address = wallet.reveal_next_address(KeychainKind::External)?;
     /// wallet.persist(&mut conn).expect("write is okay");
     ///
     /// // Now it's safe to show the user their next address!
     /// println!("Next address: {}", next_address.address);
     /// # Ok::<(), anyhow::Error>(())
     /// ```
-    pub fn reveal_next_address(&mut self, keychain: K) -> AddressInfo<K> {
-        let keychain = keychain;
-        let index = &mut self.tx_graph.index;
-        let stage = &mut self.stage;
-
-        let ((index, spk), index_changeset) = index
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`. Nothing is staged in
+    /// that case.
+    pub fn reveal_next_address(
+        &mut self,
+        keychain: K,
+    ) -> Result<AddressInfo<K>, KeychainNotFound<K>> {
+        let ((index, spk), index_changeset) = self
+            .tx_graph
+            .index
             .reveal_next_spk(keychain.clone())
-            .expect("keychain must exist");
+            .ok_or_else(|| KeychainNotFound(keychain.clone()))?;
 
-        stage.merge(index_changeset.into());
+        self.stage.merge(index_changeset.into());
 
-        AddressInfo {
+        Ok(AddressInfo {
             index,
             address: Address::from_script(spk.as_script(), self.network)
                 .expect("must have address form"),
-            keychain: keychain.clone(),
-        }
+            keychain,
+        })
     }
 
     /// Reveal addresses up to and including the target `index` and return an iterator
@@ -509,25 +523,29 @@ where
     ///
     /// **WARNING**: To avoid address reuse you must persist the changes resulting from one or more
     /// calls to this method before closing the wallet. See [`Wallet::reveal_next_address`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`. Nothing is staged in
+    /// that case.
     pub fn reveal_addresses_to(
         &mut self,
         keychain: K,
         index: u32,
-    ) -> impl Iterator<Item = AddressInfo<K>> + '_ {
-        let keychain = keychain;
+    ) -> Result<impl Iterator<Item = AddressInfo<K>> + '_, KeychainNotFound<K>> {
         let (spks, index_changeset) = self
             .tx_graph
             .index
             .reveal_to_target(keychain.clone(), index)
-            .expect("keychain must exist");
+            .ok_or_else(|| KeychainNotFound(keychain.clone()))?;
 
         self.stage.merge(index_changeset.into());
 
-        spks.into_iter().map(move |(index, spk)| AddressInfo {
+        Ok(spks.into_iter().map(move |(index, spk)| AddressInfo {
             index,
             address: Address::from_script(&spk, self.network).expect("must have address form"),
             keychain: keychain.clone(),
-        })
+        }))
     }
 
     /// Get the next unused address for the given `keychain`, i.e. the address with the lowest
@@ -539,23 +557,30 @@ where
     ///
     /// **WARNING**: To avoid address reuse you must persist the changes resulting from one or more
     /// calls to this method before closing the wallet. See [`Wallet::reveal_next_address`].
-    pub fn next_unused_address(&mut self, keychain: K) -> AddressInfo<K> {
-        let keychain = keychain;
-        let index = &mut self.tx_graph.index;
-
-        let ((index, spk), index_changeset) = index
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`. Nothing is staged in
+    /// that case.
+    pub fn next_unused_address(
+        &mut self,
+        keychain: K,
+    ) -> Result<AddressInfo<K>, KeychainNotFound<K>> {
+        let ((index, spk), index_changeset) = self
+            .tx_graph
+            .index
             .next_unused_spk(keychain.clone())
-            .expect("keychain must exist");
+            .ok_or_else(|| KeychainNotFound(keychain.clone()))?;
 
         self.stage
             .merge(indexed_tx_graph::ChangeSet::from(index_changeset).into());
 
-        AddressInfo {
+        Ok(AddressInfo {
             index,
             address: Address::from_script(spk.as_script(), self.network)
                 .expect("must have address form"),
-            keychain: keychain.clone(),
-        }
+            keychain,
+        })
     }
 
     /// Marks an address used of the given `keychain` at `index`.
@@ -707,14 +732,18 @@ where
     /// See [`all_unbounded_spk_iters`] for more documentation
     ///
     /// [`all_unbounded_spk_iters`]: Self::all_unbounded_spk_iters
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`.
     pub fn unbounded_spk_iter(
         &self,
         keychain: K,
-    ) -> impl Iterator<Item = Indexed<ScriptBuf>> + Clone {
+    ) -> Result<impl Iterator<Item = Indexed<ScriptBuf>> + Clone, KeychainNotFound<K>> {
         self.tx_graph
             .index
             .unbounded_spk_iter(keychain.clone())
-            .expect("keychain must exist")
+            .ok_or(KeychainNotFound(keychain))
     }
 
     /// Returns the utxo owned by this wallet corresponding to `outpoint` if it exists in the
@@ -965,11 +994,18 @@ where
     /// It's the "public" version of the wallet's descriptor, meaning a new descriptor that has
     /// the same structure but with the all secret keys replaced by their corresponding public key.
     /// This can be used to build a watch-only version of a wallet.
-    pub fn public_descriptor(&self, keychain: K) -> &ExtendedDescriptor {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`.
+    pub fn public_descriptor(
+        &self,
+        keychain: K,
+    ) -> Result<&ExtendedDescriptor, KeychainNotFound<K>> {
         self.tx_graph
             .index
-            .get_descriptor(keychain)
-            .expect("keychain must exist")
+            .get_descriptor(keychain.clone())
+            .ok_or(KeychainNotFound(keychain))
     }
 
     /// Finalize a PSBT, i.e., for each input determine if sufficient data is available to pass
@@ -1110,24 +1146,33 @@ where
 
     /// The index of the next address that you would get if you were to ask the wallet for a new
     /// address.
-    pub fn next_derivation_index(&self, keychain: K) -> u32 {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`.
+    pub fn next_derivation_index(&self, keychain: K) -> Result<u32, KeychainNotFound<K>> {
         self.tx_graph
             .index
-            .next_index(keychain)
-            .expect("keychain must exist")
-            .0
+            .next_index(keychain.clone())
+            .map(|(index, _)| index)
+            .ok_or(KeychainNotFound(keychain))
     }
 
     /// Return the checksum of the public descriptor associated to the `keychain`.
     ///
     /// Internally calls [`Self::public_descriptor`] to fetch the right descriptor.
-    pub fn descriptor_checksum(&self, keychain: K) -> String {
-        self.public_descriptor(keychain)
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainNotFound`] if the wallet does not track `keychain`.
+    pub fn descriptor_checksum(&self, keychain: K) -> Result<String, KeychainNotFound<K>> {
+        Ok(self
+            .public_descriptor(keychain)?
             .to_string()
             .split_once('#')
             .unwrap()
             .1
-            .to_string()
+            .to_string())
     }
 
     /// Applies an update to the wallet and stages the changes (but does not persist them).
@@ -1918,7 +1963,7 @@ where
             .index
             .index_of_spk(txout.script_pubkey.clone())?;
         let (keychain, child) = (keychain.clone(), *child);
-        let descriptor = self.public_descriptor(keychain);
+        let descriptor = self.public_descriptor(keychain).ok()?;
         descriptor.at_derivation_index(child).ok()
     }
 
@@ -2071,14 +2116,9 @@ where
         &self,
         change_keychain: K,
     ) -> Result<((K, u32, ScriptBuf), ChangeScript), CreatePsbtError> {
-        if self
-            .tx_graph
-            .index
-            .get_descriptor(change_keychain.clone())
-            .is_none()
-        {
-            return Err(CreatePsbtError::UnknownChangeKeychain);
-        }
+        let change_descriptor = self
+            .public_descriptor(change_keychain.clone())
+            .map_err(|_| CreatePsbtError::UnknownChangeKeychain)?;
         let (index, spk) = self
             .tx_graph
             .index
@@ -2092,11 +2132,11 @@ where
                     .expect("keychain must exist");
                 let spk = self
                     .peek_address(change_keychain.clone(), next_index)
+                    .expect("keychain must exist")
                     .script_pubkey();
                 (next_index, spk)
             });
-        let descriptor = self
-            .public_descriptor(change_keychain.clone())
+        let descriptor = change_descriptor
             .at_derivation_index(index)
             .expect("should be valid derivation index");
         Ok((
@@ -2186,6 +2226,7 @@ where
                         let (keychain, index) = (keychain.clone(), *index);
                         let descriptor = self
                             .public_descriptor(keychain)
+                            .expect("keychain comes from the wallet's index")
                             .at_derivation_index(index)
                             .expect("should be valid derivation index");
                         Output::with_descriptor(descriptor, value)
@@ -2972,7 +3013,7 @@ macro_rules! doctest_wallet {
         let change_descriptor = "tr([73c5da0a/86'/0'/0']tprv8fMn4hSKPRC1oaCPqxDb1JWtgkpeiQvZhsr8W2xuy3GEMkzoArcAWTfJxYb6Wj8XNNDWEjfYKK4wGQXh3ZUXhDF2NcnsALpWTeSwarJt7Vc/1/*)";
 
         let mut wallet = Wallet::create(Network::Regtest).descriptor(KeychainKind::External, descriptor).descriptor(KeychainKind::Internal, change_descriptor).create_wallet_no_persist().expect("valid descriptors");
-        let address = wallet.peek_address(KeychainKind::External, 0).address;
+        let address = wallet.peek_address(KeychainKind::External, 0).expect("wallet has an external keychain").address;
         let tx = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
@@ -3284,6 +3325,7 @@ impl Wallet<KeychainKind> {
                             .expect("keychain must exist");
                         let spk = self
                             .peek_address(change_keychain, next_index)
+                            .expect("keychain must exist")
                             .script_pubkey();
                         (next_index, spk)
                     });
@@ -3519,6 +3561,7 @@ impl Wallet<KeychainKind> {
                         Ok(WeightedUtxo {
                             satisfaction_weight: self
                                 .public_descriptor(keychain)
+                                .expect("keychain comes from the wallet's index")
                                 .max_weight_to_satisfy()
                                 .expect("descriptor should be satisfiable"),
                             utxo: Utxo::Local(LocalOutput {
@@ -3669,6 +3712,7 @@ impl Wallet<KeychainKind> {
                 .map(|utxo| WeightedUtxo {
                     satisfaction_weight: self
                         .public_descriptor(utxo.keychain)
+                        .expect("keychain comes from the wallet's index")
                         .max_weight_to_satisfy()
                         .unwrap(),
                     utxo: Utxo::Local(utxo),
@@ -3776,7 +3820,9 @@ impl Wallet<KeychainKind> {
             ..psbt::Input::default()
         };
 
-        let desc = self.public_descriptor(keychain);
+        let desc = self
+            .public_descriptor(keychain)
+            .expect("keychain comes from the wallet's index");
         let derived_descriptor = desc
             .at_derivation_index(child)
             .expect("child can't be hardened");
@@ -3819,7 +3865,9 @@ impl Wallet<KeychainKind> {
         // Try to figure out the keychain and derivation for every input and output.
         for (is_input, index, out) in utxos.into_iter() {
             if let Some(&(keychain, child)) = self.tx_graph.index.index_of_spk(out.script_pubkey) {
-                let desc = self.public_descriptor(keychain);
+                let desc = self
+                    .public_descriptor(keychain)
+                    .expect("keychain comes from the wallet's index");
                 let desc = desc
                     .at_derivation_index(child)
                     .expect("child can't be hardened");
@@ -3874,12 +3922,14 @@ mod test {
                 TxOut {
                     script_pubkey: wallet
                         .next_unused_address(KeychainKind::External)
+                        .unwrap()
                         .script_pubkey(),
                     value: Amount::from_sat(25_000),
                 },
                 TxOut {
                     script_pubkey: wallet
                         .next_unused_address(KeychainKind::External)
+                        .unwrap()
                         .script_pubkey(),
                     value: Amount::from_sat(75_000),
                 },
@@ -3910,6 +3960,7 @@ mod test {
                 .map(|utxo| WeightedUtxo {
                     satisfaction_weight: wallet
                         .public_descriptor(utxo.keychain)
+                        .expect("keychain comes from the wallet's index")
                         .max_weight_to_satisfy()
                         .unwrap(),
                     utxo: Utxo::Local(utxo),

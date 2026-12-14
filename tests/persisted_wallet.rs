@@ -105,7 +105,7 @@ fn wallet_is_persisted() -> anyhow::Result<()> {
                 .use_spk_cache(true)
                 .create_wallet(&mut db)?;
 
-            wallet.reveal_next_address(KeychainKind::External);
+            wallet.reveal_next_address(KeychainKind::External).unwrap();
 
             check_cache_cs(
                 &staged_cache(&wallet),
@@ -142,7 +142,7 @@ fn wallet_is_persisted() -> anyhow::Result<()> {
             );
             let secp = Secp256k1::new();
             assert_eq!(
-                *wallet.public_descriptor(KeychainKind::External),
+                *wallet.public_descriptor(KeychainKind::External).unwrap(),
                 external_desc
                     .into_wallet_descriptor(&secp, wallet.network().into())
                     .unwrap()
@@ -161,7 +161,8 @@ fn wallet_is_persisted() -> anyhow::Result<()> {
 
             assert!(wallet.staged().is_none());
 
-            let revealed_external_addr = wallet.reveal_next_address(KeychainKind::External);
+            let revealed_external_addr =
+                wallet.reveal_next_address(KeychainKind::External).unwrap();
             check_cache_cs(
                 &staged_cache(&wallet),
                 [(
@@ -174,7 +175,8 @@ fn wallet_is_persisted() -> anyhow::Result<()> {
             // Clear the stage
             let _ = wallet.take_staged();
 
-            let revealed_internal_addr = wallet.reveal_next_address(KeychainKind::Internal);
+            let revealed_internal_addr =
+                wallet.reveal_next_address(KeychainKind::Internal).unwrap();
             check_cache_cs(
                 &staged_cache(&wallet),
                 [(
@@ -196,11 +198,12 @@ fn wallet_is_persisted() -> anyhow::Result<()> {
 
             let internal_did = wallet
                 .public_descriptor(KeychainKind::Internal)
+                .unwrap()
                 .descriptor_id();
 
             assert!(wallet.staged().is_none());
 
-            let _addr = wallet.reveal_next_address(KeychainKind::Internal);
+            let _addr = wallet.reveal_next_address(KeychainKind::Internal).unwrap();
             let cs = wallet.staged().expect("we should have staged a changeset");
             assert_eq!(cs.indexer.last_revealed.get(&internal_did), Some(&0));
             assert!(
@@ -328,6 +331,7 @@ fn wallet_should_persist_anchors_and_recover() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -376,7 +380,9 @@ fn single_descriptor_wallet_persist_and_recover() {
         .descriptor(KeychainKind::External, desc)
         .create_wallet(&mut db)
         .unwrap();
-    let _ = wallet.reveal_addresses_to(KeychainKind::External, 2);
+    let _ = wallet
+        .reveal_addresses_to(KeychainKind::External, 2)
+        .unwrap();
     assert!(wallet.persist(&mut db).unwrap());
 
     // should recover persisted wallet
@@ -473,7 +479,9 @@ fn two_path_descriptor_wallet_persist_and_recover() {
         .create_wallet(&mut db)
         .unwrap();
 
-    let _ = wallet.reveal_addresses_to(KeychainKind::External, 2);
+    let _ = wallet
+        .reveal_addresses_to(KeychainKind::External, 2)
+        .unwrap();
     assert!(wallet.persist(&mut db).unwrap());
 
     let loaded = Wallet::load()
@@ -587,7 +595,10 @@ fn test_lock_outpoint_persist() -> anyhow::Result<()> {
         assert_eq!(locked_unspent, outpoints);
 
         // Test: Locked outpoints are excluded from coin selection
-        let addr = wallet.next_unused_address(KeychainKind::External).address;
+        let addr = wallet
+            .next_unused_address(KeychainKind::External)
+            .unwrap()
+            .address;
         let mut tx_builder = wallet.build_tx();
         tx_builder.add_recipient(addr, Amount::from_sat(10_000));
         let res = tx_builder.finish();
