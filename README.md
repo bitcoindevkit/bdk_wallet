@@ -96,13 +96,16 @@ let mut wallet = match Wallet::load()
     .load_wallet(&mut conn)?
 {
     Some(wallet) => wallet,
-    None => Wallet::create(descriptor, change_descriptor)
-        .network(network)
-        .create_wallet(&mut conn)?,
+    None => {
+        Wallet::create(network)
+            .descriptor(KeychainKind::External, descriptor)
+            .descriptor(KeychainKind::Internal, change_descriptor)
+            .create_wallet(&mut conn)?
+    }
 };
 
 // Get a new address to receive bitcoin!
-let address_info = wallet.reveal_next_address(KeychainKind::External);
+let address_info = wallet.reveal_next_address(KeychainKind::External)?;
 
 // Persist new wallet state to database.
 wallet.persist(&mut conn)?;

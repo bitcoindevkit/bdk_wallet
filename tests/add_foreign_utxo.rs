@@ -23,6 +23,7 @@ fn test_add_foreign_utxo() {
     let utxo = wallet2.list_unspent().next().expect("must take!");
     let foreign_utxo_satisfaction = wallet2
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
 
@@ -84,6 +85,7 @@ fn test_calculate_fee_with_missing_foreign_utxo() {
     let utxo = wallet2.list_unspent().next().expect("must take!");
     let foreign_utxo_satisfaction = wallet2
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
 
@@ -112,6 +114,7 @@ fn test_add_foreign_utxo_invalid_psbt_input() {
     let outpoint = wallet.list_unspent().next().expect("must exist").outpoint;
     let foreign_utxo_satisfaction = wallet
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
 
@@ -133,6 +136,7 @@ fn test_add_foreign_utxo_where_outpoint_doesnt_match_psbt_input() {
 
     let satisfaction_weight = wallet2
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
 
@@ -175,6 +179,7 @@ fn test_add_foreign_utxo_mismatched_witness_utxo() {
     let parent = foreign_wallet.get_tx(txid).unwrap().tx_node.tx;
     let weight = foreign_wallet
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
     let recipient = Address::from_str("2N1Ffz3WaNzbeLFBb51xyFMHYSEUXcbiSoX")
@@ -250,6 +255,7 @@ fn test_add_foreign_utxo_only_witness_utxo() {
 
     let satisfaction_weight = wallet2
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
 
@@ -319,6 +325,7 @@ fn test_taproot_foreign_utxo() {
     let psbt_input = wallet2.get_psbt_input(utxo.clone(), None, false).unwrap();
     let foreign_utxo_satisfaction = wallet2
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
 
@@ -364,6 +371,7 @@ fn test_add_foreign_utxo_rejects_wrong_non_witness_utxo_even_with_witness_utxo()
 
     let satisfaction_weight = wallet2
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
 

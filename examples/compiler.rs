@@ -56,17 +56,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("Compiled into Descriptor: \n{descriptor}");
 
     // Create a new wallet from descriptors
-    let mut wallet = Wallet::create_single(descriptor)
-        .network(Network::Regtest)
-        .create_wallet_no_persist()?;
+    let mut wallet = Wallet::create(Network::Regtest)
+        .descriptor(KeychainKind::External, descriptor)
+        .create_wallet_no_persist()
+        .expect("valid descriptors");
 
     println!(
         "First derived address from the descriptor: \n{}",
-        wallet.next_unused_address(KeychainKind::External),
+        wallet.next_unused_address(KeychainKind::External)?,
     );
 
     // Lift the wallet's public descriptor to inspect its spending conditions.
-    let spending_policy = wallet.public_descriptor(KeychainKind::External).lift()?;
+    let spending_policy = wallet.public_descriptor(KeychainKind::External)?.lift()?;
     println!("The semantic spending policy: \n{spending_policy}");
 
     Ok(())

@@ -34,7 +34,7 @@ fn recipient_spk() -> ScriptBuf {
 }
 
 /// Builds and signs a tx from `wallet` paying 10k sats to a third party.
-fn signed_payment(wallet: &mut Wallet, descriptors: &[&str]) -> Transaction {
+fn signed_payment(wallet: &mut Wallet<KeychainKind>, descriptors: &[&str]) -> Transaction {
     let mut builder = wallet.build_tx();
     builder.add_recipient(recipient_spk(), Amount::from_sat(10_000));
     let psbt = builder.finish().unwrap();
@@ -43,7 +43,7 @@ fn signed_payment(wallet: &mut Wallet, descriptors: &[&str]) -> Transaction {
 
 /// Forges a conflict of `tx`: same inputs and witnesses, but every output pays the attacker
 /// and the fee is zero. The signatures commit to the original outputs so they are now invalid.
-fn forge(wallet: &Wallet, tx: &Transaction) -> Transaction {
+fn forge(wallet: &Wallet<KeychainKind>, tx: &Transaction) -> Transaction {
     let mut forged = tx.clone();
     let fee = wallet.calculate_fee(tx).unwrap();
     for txout in &mut forged.output {
@@ -72,7 +72,7 @@ fn rejected_txids(events: &[WalletEvent]) -> Vec<Txid> {
 
 const INVALID_FIRST_INPUT: TxRejectedReason = TxRejectedReason::InvalidInput { input_index: 0 };
 
-fn is_canonical(wallet: &Wallet, txid: Txid) -> bool {
+fn is_canonical(wallet: &Wallet<KeychainKind>, txid: Txid) -> bool {
     wallet.transactions().any(|tx| tx.tx_node.txid == txid)
 }
 
@@ -267,6 +267,7 @@ fn received_payment_is_not_verified() {
         value: Amount::from_sat(10_000),
         script_pubkey: wallet
             .next_unused_address(KeychainKind::External)
+            .unwrap()
             .script_pubkey(),
     });
     let events = wallet.apply_unconfirmed_txs_events([(tx.clone(), 100)]);
