@@ -510,18 +510,23 @@ fn test_create_psbt_sequence_override_csv_conflict_returns_error() {
     assert!(matches!(result, Err(CreatePsbtError::Sequence(_))));
 }
 
-// Test that replacing tx A also accounts for the fees of A's unconfirmed descendants
-// B and C when calculating the minimum required replacement fee (RBF Rule 3).
-//
-//   A       A'
-//  / \
-// B   C
-//
-// A' conflicts with A. The replacement fee should exceed
-// fee(A) + fee(B) + fee(C).
+/// A' replaces A and must cover the fees of A and its unconfirmed descendants
+/// B and C (RBF Rule 3).
+///
+/// ```text
+///   A       A'
+///  / \
+/// B   C <-- foreign input
+/// ```
+///
+/// A missing foreign prevout prevents replacement while C is canonical.
+/// Once the prevout is known, evicting C reduces the replacement fee by
+/// exactly C's fee (20_000 sats).
 #[test]
 fn test_replace_by_fee_replaces_descendant_fees() {
     use KeychainKind::*;
+    use bdk_chain::tx_graph::CalculateFeeError;
+    use bdk_wallet::error::ReplaceByFeeError;
 
     let (desc, change_desc) = get_test_wpkh_and_change_desc();
     let mut wallet = Wallet::create(desc, change_desc)
@@ -555,7 +560,7 @@ fn test_replace_by_fee_replaces_descendant_fees() {
         ..new_tx(0)
     };
     let funding_op = OutPoint::new(funding_tx.compute_txid(), 0);
-    insert_tx_anchor(&mut wallet, funding_tx.clone(), block_id);
+    insert_tx_anchor(&mut wallet, funding_tx, block_id);
 
     // Tx A (unconfirmed): spends the confirmed UTXO; two outputs return to wallet.
     //   fee_a = 1_000_000 - 50_000 - 450_000 - 450_000 = 50_000 sats
@@ -597,48 +602,90 @@ fn test_replace_by_fee_replaces_descendant_fees() {
         }],
         ..new_tx(0)
     };
-    let fee_b = wallet.calculate_fee(&tx_b).unwrap();
+    let b_txid = tx_b.compute_txid();
     insert_signed_tx(&mut wallet, tx_b);
 
-    // Tx C (unconfirmed): spends A's second change output.
-    //   fee_c = 450_000 - 430_000 = 20_000 sats
+    // Tx C (unconfirmed): spends A's second change output and a foreign output.
+    //   fee_c = 450_000 + 10_000 - 440_000 = 20_000 sats
+    let foreign_op = OutPoint::new(Hash::hash(b"foreign"), 0);
+    let foreign_txout = TxOut {
+        value: Amount::from_sat(10_000),
+        script_pubkey: ScriptBuf::new_p2a(),
+    };
     let tx_c = Transaction {
-        input: vec![TxIn {
-            previous_output: OutPoint::new(a_txid, 2),
-            ..TxIn::default()
-        }],
+        input: vec![
+            TxIn {
+                previous_output: OutPoint::new(a_txid, 2),
+                ..TxIn::default()
+            },
+            TxIn {
+                previous_output: foreign_op,
+                ..TxIn::default()
+            },
+        ],
         output: vec![TxOut {
-            value: Amount::from_sat(430_000),
+            value: Amount::from_sat(440_000),
             script_pubkey: external.clone(),
         }],
         ..new_tx(0)
     };
+    let tx_c = common::sign_tx(&wallet, tx_c);
+    let c_txid = tx_c.compute_txid();
+    wallet.apply_unconfirmed_txs([(tx_c, 1)]);
+
+    // Build replacement A'. The wallet walks A's descendants (B and C) so their
+    // fees are included in the minimum required replacement fee.
+    let replace = |wallet: &mut Wallet| -> Result<Amount, ReplaceByFeeError> {
+        let mut params = PsbtParams::default();
+        params.add_recipients([(external.clone(), Amount::from_sat(100_000))]);
+        // Keep the target low so the RBF fee floor determines the replacement fee.
+        params.fee_rate(FeeRate::from_sat_per_vb(4).unwrap());
+        let (psbt, _) = wallet.replace_by_fee(params.replace_txs([tx_a.clone()]))?;
+        Ok(wallet.calculate_fee(&psbt.unsigned_tx).unwrap())
+    };
+
+    let tx_b = wallet.get_tx(b_txid).unwrap().tx_node.tx;
+    let fee_b = wallet.calculate_fee(&tx_b).unwrap();
+    assert_eq!(fee_b.to_sat(), 20_000);
+    let tx_c = wallet.get_tx(c_txid).unwrap().tx_node.tx;
+    assert_eq!(
+        wallet.calculate_fee(&tx_c),
+        Err(CalculateFeeError::MissingTxOut(vec![foreign_op]))
+    );
+
+    let err = replace(&mut wallet).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            ReplaceByFeeError::PreviousFee(CalculateFeeError::MissingTxOut(outpoints))
+                if *outpoints == [foreign_op]
+        ),
+        "unexpected error: {err:?}",
+    );
+
+    // An evicted C must not block replacement even with its prevout missing.
+    wallet.apply_evicted_txs([(c_txid, 2)]);
+    let fee_without_c = replace(&mut wallet).unwrap();
+    assert!(fee_without_c >= fee_a + fee_b);
+
+    insert_seen_at(&mut wallet, c_txid, 3);
+    wallet.insert_txout(foreign_op, foreign_txout);
     let fee_c = wallet.calculate_fee(&tx_c).unwrap();
-    insert_signed_tx(&mut wallet, tx_c.clone());
+    assert_eq!(fee_c.to_sat(), 20_000);
 
     // The replacement must pay at least the combined fee of all three transactions
     // (Bitcoin Core RBF Rule 3).
     let total_original_fee = fee_a + fee_b + fee_c;
     assert_eq!(total_original_fee.to_sat(), 90_000);
-
-    // Build replacement A'. The wallet walks A's descendants (B and C) so their
-    // fees are included in the minimum required replacement fee.
-    let mut params = PsbtParams::default();
-    params.add_recipients([(external, Amount::from_sat(100_000))]);
-    params.fee_rate(FeeRate::from_sat_per_vb(4).unwrap());
-    let params = params.replace_txs([tx_a]);
-    let (psbt, _) = wallet
-        .replace_by_fee(params)
-        .expect("failed to create RBF PSBT");
-
-    let replacement_fee = wallet
-        .calculate_fee(&psbt.unsigned_tx)
-        .expect("replacement tx fee should be calculable");
-
+    let replacement_fee = replace(&mut wallet).unwrap();
     assert!(
         replacement_fee >= total_original_fee,
         "replacement fee ({replacement_fee}) must be >= sum of fees for A + B + C ({total_original_fee})",
     );
+    assert_eq!(replacement_fee, fee_without_c + fee_c);
+
+    wallet.apply_evicted_txs([(c_txid, 4)]);
+    assert_eq!(replace(&mut wallet).unwrap(), fee_without_c);
 }
 
 // Test that `replace_by_fee`` rejects a confirmed original tx
