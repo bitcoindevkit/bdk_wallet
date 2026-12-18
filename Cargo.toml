@@ -87,8 +87,10 @@ name = "bitcoind_rpc"
 [[example]]
 name = "psbt"
 required-features = ["bdk-tx"]
+test = true
 
 [[example]]
 name = "replace_by_fee"
 required-features = ["bdk-tx"]
+test = true
 

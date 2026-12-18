@@ -84,8 +84,11 @@ fn main() -> anyhow::Result<()> {
     // Set higher feerate for the replacement
     rbf_params.fee_rate(FeeRate::from_sat_per_vb(5).expect("valid feerate"));
 
-    // Retain the original sweep destination
-    rbf_params.change_script(ChangeScript::from_descriptor(derived_descriptor));
+    // Sweep all eligible inputs to the same destination, minus fees.
+    // Use `manually_selected_only` to restrict the sweep to the original inputs.
+    rbf_params
+        .change_script(ChangeScript::from_descriptor(derived_descriptor))
+        .coin_selection(bdk_wallet::SelectionStrategy::All);
 
     let (mut psbt2, finalizer2) = wallet.replace_by_fee(rbf_params)?;
 
@@ -182,4 +185,12 @@ fn fund_wallet(wallet: &mut Wallet) -> anyhow::Result<()> {
     insert_checkpoint(wallet, chain_tip);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runs_replace_by_fee_example() {
+        super::main().unwrap();
+    }
 }

@@ -116,3 +116,11 @@ fn fund_wallet(wallet: &mut Wallet) -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runs_psbt_example() {
+        super::main().unwrap();
+    }
+}
