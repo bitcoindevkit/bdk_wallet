@@ -186,3 +186,11 @@ fn fund_wallet(wallet: &mut Wallet) -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn runs_replace_by_fee_example() {
+        super::main().unwrap();
+    }
+}
