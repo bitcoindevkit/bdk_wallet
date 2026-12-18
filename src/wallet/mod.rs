@@ -3410,9 +3410,13 @@ impl Wallet {
     ///
     /// - An original transaction is already confirmed
     /// - An original transaction is missing from the wallet
-    /// - Failure to calculate the [fee](Wallet::calculate_fee) of an original transaction
+    /// - Failure to calculate the [fee](Wallet::calculate_fee) of an original transaction or
+    ///   one of its canonical unconfirmed descendants
     /// - Failure to complete coin selection
     /// - Failure to create or update the PSBT.
+    ///
+    /// If [`ReplaceByFeeError::PreviousFee`] reports missing prevouts, register them with
+    /// [`Wallet::insert_txout`] or their parent transactions with [`Wallet::apply_update`] and retry.
     ///
     /// # Coin selection
     ///
@@ -3449,7 +3453,7 @@ impl Wallet {
     /// - `rng`: Source of entropy, may be used during coin selection and to sort inputs and outputs
     ///   by the [`TxOrdering`](crate::wallet::tx_builder::TxOrdering).
     ///
-    /// See [`Wallet::replace_by_fee`] for notes on change address handling.
+    /// See [`Wallet::replace_by_fee`] for errors and change address handling.
     ///
     /// **You must persist the change set staged as a result of this call.**
     /// See [`Wallet::take_staged`].
@@ -3537,8 +3541,8 @@ impl Wallet {
         // `direct_conflicts` are the transactions named in `params.replace`. Only these
         // feed into `original_txs` for the RBF fee rate floor.
         //
-        // `to_replace` also includes walked descendants so they are excluded from coin
-        // selection; their fees accumulate into `descendant_fee`.
+        // `to_replace` includes all descendants so they are excluded from coin selection.
+        // Only canonical unconfirmed descendants contribute to `descendant_fee`.
         let direct_conflicts: HashSet<Txid> = txids_to_replace.iter().copied().collect();
 
         let descendants: HashSet<Txid> = direct_conflicts
@@ -3623,16 +3627,23 @@ impl Wallet {
             })
             .collect::<Result<_, _>>()?;
 
-        // Sum fees from all descendants known to the tx graph. This assumes every
-        // descendant is currently in the mempool, which could slightly overestimate
-        // the fee floor if a descendant was evicted or never relayed.
         let descendant_fee: Amount = descendants
             .iter()
-            .filter_map(|&txid| {
-                let tx = self.tx_graph.graph().get_tx(txid)?;
-                self.calculate_fee(&tx).ok()
+            .filter(|&txid| {
+                chain_positions
+                    .get(txid)
+                    .is_some_and(ChainPosition::is_unconfirmed)
             })
-            .sum();
+            .map(|&txid| -> Result<Amount, ReplaceByFeeError> {
+                let tx = self
+                    .tx_graph
+                    .graph()
+                    .get_tx(txid)
+                    .ok_or(ReplaceByFeeError::MissingTransaction(txid))?;
+                self.calculate_fee(&tx)
+                    .map_err(ReplaceByFeeError::PreviousFee)
+            })
+            .sum::<Result<Amount, _>>()?;
 
         let rbf_params = RbfParams {
             original_txs,

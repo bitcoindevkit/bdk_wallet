@@ -466,7 +466,7 @@ impl core::error::Error for CreatePsbtError {}
 pub enum ReplaceByFeeError {
     /// There was a problem creating the PSBT
     CreatePsbt(CreatePsbtError),
-    /// Failed to compute the fee of an original transaction
+    /// Failed to compute the fee of an original transaction or a canonical unconfirmed descendant.
     PreviousFee(bdk_chain::tx_graph::CalculateFeeError),
     /// Original transaction could not be found
     MissingTransaction(Txid),
