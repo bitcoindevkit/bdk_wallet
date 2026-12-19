@@ -468,7 +468,7 @@ pub enum ReplaceByFeeError {
     CreatePsbt(CreatePsbtError),
     /// Failed to compute the fee of an original transaction
     PreviousFee(bdk_chain::tx_graph::CalculateFeeError),
-    /// Original transaction could not be found
+    /// Original transaction could not be found or is not canonical
     MissingTransaction(Txid),
     /// One of the transactions to be replaced is already confirmed
     TransactionConfirmed(Txid),
@@ -496,7 +496,9 @@ impl fmt::Display for ReplaceByFeeError {
         match self {
             Self::CreatePsbt(e) => write!(f, "{e}"),
             Self::PreviousFee(e) => write!(f, "{e}"),
-            Self::MissingTransaction(txid) => write!(f, "missing transaction: {txid}"),
+            Self::MissingTransaction(txid) => {
+                write!(f, "original transaction not found or not canonical: {txid}")
+            }
             Self::TransactionConfirmed(txid) => {
                 write!(f, "transaction already confirmed: {txid}")
             }

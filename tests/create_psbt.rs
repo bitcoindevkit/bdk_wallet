@@ -1250,3 +1250,64 @@ fn test_add_planned_psbt_input() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// Params sending `sats` to an external script.
+fn params_with_recipient(sats: u64) -> PsbtParams<psbt::CreateTx> {
+    let recip =
+        ScriptBuf::from_hex("5120e8f5c4dc2f5d6a7595e7b108cb063da9c7550312da1e22875d78b9db62b59cd5")
+            .unwrap();
+    let mut params = PsbtParams::default();
+    params.add_recipients([(recip, Amount::from_sat(sats))]);
+    params
+}
+
+// Test that `replace_by_fee` rejects an original that lost to a conflicting tx. Otherwise the
+// replacement would only outbid the original, and not the tx currently spending the input.
+#[test]
+fn test_replace_by_fee_replaced_tx_error() {
+    use bdk_wallet::error::ReplaceByFeeError;
+
+    // The wallet has a single UTXO, so both txs spend it.
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let (psbt_a, _) = wallet.create_psbt(params_with_recipient(10_000)).unwrap();
+    let (psbt_b, _) = wallet.create_psbt(params_with_recipient(20_000)).unwrap();
+    let tx_a = common::sign_and_extract(&wallet, psbt_a);
+    let tx_b = common::sign_and_extract(&wallet, psbt_b);
+    let txid_a = tx_a.compute_txid();
+    wallet.apply_unconfirmed_txs([(tx_a.clone(), 100), (tx_b, 200)]);
+
+    let result = wallet.replace_by_fee(params_with_recipient(10_000).replace_txs([tx_a]));
+    assert!(
+        matches!(result, Err(ReplaceByFeeError::MissingTransaction(txid)) if txid == txid_a),
+        "expected MissingTransaction error, got: {result:?}",
+    );
+}
+
+// Test that `replace_by_fee` rejects an evicted original, unless the caller assumes it canonical.
+// Unlike a replaced tx, the inputs of an evicted tx are unspent in the wallet's view.
+#[test]
+fn test_replace_by_fee_evicted_tx() {
+    use bdk_chain::CanonicalizationParams;
+    use bdk_wallet::error::ReplaceByFeeError;
+
+    let (mut wallet, _) = get_funded_wallet_wpkh();
+    let (psbt, _) = wallet.create_psbt(params_with_recipient(10_000)).unwrap();
+    let tx = common::sign_and_extract(&wallet, psbt);
+    let evicted_txid = tx.compute_txid();
+    wallet.apply_unconfirmed_txs([(tx.clone(), 100)]);
+    wallet.apply_evicted_txs([(evicted_txid, 200)]);
+
+    let result = wallet.replace_by_fee(params_with_recipient(10_000).replace_txs([tx.clone()]));
+    assert!(
+        matches!(result, Err(ReplaceByFeeError::MissingTransaction(txid)) if txid == evicted_txid),
+        "expected MissingTransaction error, got: {result:?}",
+    );
+
+    let mut params = params_with_recipient(10_000);
+    params.canonicalization_params(CanonicalizationParams {
+        assume_canonical: vec![evicted_txid],
+    });
+    wallet
+        .replace_by_fee(params.replace_txs([tx]))
+        .expect("evicted tx assumed canonical should be replaceable");
+}
