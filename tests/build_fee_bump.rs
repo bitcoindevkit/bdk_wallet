@@ -19,7 +19,7 @@ use common::*;
 #[should_panic(expected = "IrreplaceableTransaction")]
 fn test_bump_fee_irreplaceable_tx() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     builder.set_exact_sequence(Sequence(0xFFFFFFFE));
@@ -35,7 +35,7 @@ fn test_bump_fee_irreplaceable_tx() {
 #[should_panic(expected = "TransactionConfirmed")]
 fn test_bump_fee_confirmed_tx() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -57,7 +57,7 @@ fn test_bump_fee_confirmed_tx() {
 #[test]
 fn test_bump_fee_low_fee_rate() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
 
@@ -87,7 +87,7 @@ fn test_bump_fee_low_fee_rate() {
 #[should_panic(expected = "FeeTooLow")]
 fn test_bump_fee_low_abs() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -105,7 +105,7 @@ fn test_bump_fee_low_abs() {
 #[should_panic(expected = "FeeTooLow")]
 fn test_bump_fee_zero_abs() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -291,6 +291,7 @@ fn test_bump_fee_drain_wallet() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -353,6 +354,7 @@ fn test_bump_fee_remove_output_manually_selected_only() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -405,6 +407,7 @@ fn test_bump_fee_add_input() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -744,7 +747,7 @@ fn test_bump_fee_unconfirmed_input() {
 #[should_panic(expected = "FeeTooLow")]
 fn test_legacy_bump_fee_zero_abs() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_pkh());
-    let addr = wallet.next_unused_address(KeychainKind::External);
+    let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
     let psbt = builder.finish().unwrap();
@@ -770,6 +773,7 @@ fn test_legacy_bump_fee_drain_wallet() {
             value: Amount::from_sat(25_000),
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
         }],
     };
@@ -825,6 +829,7 @@ fn test_legacy_bump_fee_add_input() {
         output: vec![TxOut {
             script_pubkey: wallet
                 .next_unused_address(KeychainKind::External)
+                .unwrap()
                 .script_pubkey(),
             value: Amount::from_sat(25_000),
         }],
@@ -939,6 +944,7 @@ fn test_bump_fee_legacy_foreign_utxo_requires_parent_tx() {
     let parent = foreign_wallet.get_tx(parent_txid).unwrap().tx_node.tx;
     let satisfaction_weight = foreign_wallet
         .public_descriptor(KeychainKind::External)
+        .unwrap()
         .max_weight_to_satisfy()
         .unwrap();
     wallet.insert_txout(utxo.outpoint, utxo.txout.clone());
@@ -996,6 +1002,7 @@ fn test_bump_fee_pay_to_anchor_foreign_utxo() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let drain_spk = wallet
         .next_unused_address(KeychainKind::External)
+        .unwrap()
         .script_pubkey();
 
     let witness_utxo = TxOut {
@@ -1072,11 +1079,13 @@ fn test_bump_fee_foreign_utxo_weight() {
         let parent = foreign_wallet.get_tx(parent_txid).unwrap().tx_node.tx;
         let satisfaction_weight = foreign_wallet
             .public_descriptor(KeychainKind::External)
+            .unwrap()
             .max_weight_to_satisfy()
             .unwrap();
         insert_tx(&mut wallet, parent.as_ref().clone());
         let drain_spk = wallet
             .next_unused_address(KeychainKind::External)
+            .unwrap()
             .script_pubkey();
 
         // Fee rates are whole sats per weight unit so that no fee is rounded.

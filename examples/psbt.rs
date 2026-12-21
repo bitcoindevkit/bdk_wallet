@@ -7,7 +7,11 @@ use bdk_chain::BlockId;
 use bdk_chain::ConfirmationBlockTime;
 use bdk_wallet::psbt::{PsbtParams, SelectionStrategy::*};
 use bdk_wallet::test_utils::*;
-use bdk_wallet::{KeychainKind::External, Wallet};
+use bdk_wallet::{
+    KeychainKind,
+    KeychainKind::{External, Internal},
+    Wallet,
+};
 use bitcoin::{Address, Amount, TxIn, TxOut, consensus, secp256k1::rand};
 use rand::Rng;
 
@@ -22,9 +26,11 @@ fn main() -> anyhow::Result<()> {
     let (desc, change_desc) = get_test_wpkh_and_change_desc();
 
     // Create wallet and fund it.
-    let mut wallet = Wallet::create(desc, change_desc)
-        .network(NETWORK)
-        .create_wallet_no_persist()?;
+    let mut wallet = Wallet::create(NETWORK)
+        .descriptor(External, desc)
+        .descriptor(Internal, change_desc)
+        .create_wallet_no_persist()
+        .expect("valid descriptors");
 
     fund_wallet(&mut wallet)?;
 
@@ -43,6 +49,7 @@ fn main() -> anyhow::Result<()> {
 
     // Build params.
     let mut params = PsbtParams::default();
+    params.change_keychain(Internal);
     let addr = Address::from_str(SEND_TO)?.require_network(NETWORK)?;
     let feerate = feerate_unchecked(FEERATE);
     params
@@ -80,7 +87,7 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn fund_wallet(wallet: &mut Wallet) -> anyhow::Result<()> {
+fn fund_wallet(wallet: &mut Wallet<KeychainKind>) -> anyhow::Result<()> {
     let anchor = ConfirmationBlockTime {
         block_id: BlockId {
             height: 260071,
@@ -94,7 +101,7 @@ fn fund_wallet(wallet: &mut Wallet) -> anyhow::Result<()> {
 
     // Fund wallet with several random utxos
     for i in 0..21 {
-        let addr = wallet.reveal_next_address(External).address;
+        let addr = wallet.reveal_next_address(External)?.address;
         let value = 10_000 * (i + 1) + (100 * rng.gen_range(0..10));
         let tx = bitcoin::Transaction {
             lock_time: bitcoin::absolute::LockTime::ZERO,

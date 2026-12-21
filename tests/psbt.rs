@@ -15,7 +15,7 @@ fn test_psbt_sign_with_finalized() {
     let (descriptor, change_descriptor) = get_test_wpkh_and_change_desc();
     let (mut wallet, _) = get_funded_wallet(descriptor, change_descriptor);
     let (foreign, foreign_txid) = get_funded_wallet_single(get_test_wpkh());
-    let send_to = wallet.peek_address(KeychainKind::External, 0);
+    let send_to = wallet.peek_address(KeychainKind::External, 0).unwrap();
     let mut builder = wallet.build_tx();
     builder.add_recipient(send_to.script_pubkey(), Amount::from_sat(10_000));
     let mut psbt = builder.finish().unwrap();
@@ -64,7 +64,7 @@ fn test_psbt_fee_rate_with_witness_utxo() {
 
     let descriptor = "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.peek_address(KeychainKind::External, 0);
+    let addr = wallet.peek_address(KeychainKind::External, 0).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     builder.fee_rate(expected_fee_rate);
@@ -92,7 +92,7 @@ fn test_psbt_fee_rate_with_nonwitness_utxo() {
 
     let descriptor = "pkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.peek_address(KeychainKind::External, 0);
+    let addr = wallet.peek_address(KeychainKind::External, 0).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     builder.fee_rate(expected_fee_rate);
@@ -120,7 +120,7 @@ fn test_psbt_fee_rate_with_missing_txout() {
     let (mut wpkh_wallet, _) = get_funded_wallet_single(
         "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)",
     );
-    let addr = wpkh_wallet.peek_address(KeychainKind::External, 0);
+    let addr = wpkh_wallet.peek_address(KeychainKind::External, 0).unwrap();
     let mut builder = wpkh_wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     builder.fee_rate(expected_fee_rate);
@@ -134,7 +134,7 @@ fn test_psbt_fee_rate_with_missing_txout() {
     let desc = "pkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/0)";
     let change_desc = "pkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/1)";
     let (mut pkh_wallet, _) = get_funded_wallet(desc, change_desc);
-    let addr = pkh_wallet.peek_address(KeychainKind::External, 0);
+    let addr = pkh_wallet.peek_address(KeychainKind::External, 0).unwrap();
     let mut builder = pkh_wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     builder.fee_rate(expected_fee_rate);
@@ -229,7 +229,7 @@ fn test_psbt_sign_with_descriptor_keymap() {
 fn test_psbt_sign_with_descriptor_keymap_key_origin() {
     let descriptor = "tr([5159c173/86h/1h/0h]tprv8gfBCLYgHZLJLhg1DUSY6NN6eNAee3aqt3SE3M1hywpAiFWYGsm6U6B17VDKh8W1SQnatRpZujU5xseJ84nYZmkxPGCngNhmBMVRY2sAZhY/0/*)";
     let (mut wallet, _) = get_funded_wallet_single(descriptor);
-    let addr = wallet.peek_address(KeychainKind::External, 0);
+    let addr = wallet.peek_address(KeychainKind::External, 0).unwrap();
     let mut builder = wallet.build_tx();
     builder.drain_to(addr.script_pubkey()).drain_wallet();
     let mut psbt = builder.finish().unwrap();

@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
 
     // 1. Build a PSBT using a public descriptor and simulated funding.
     let (mut wallet, _) = get_funded_wallet_single(&descriptor.to_string());
-    let recipient = wallet.peek_address(KeychainKind::External, 1);
+    let recipient = wallet.peek_address(KeychainKind::External, 1)?;
     let mut builder = wallet.build_tx();
     builder
         .add_recipient(recipient.script_pubkey(), Amount::from_sat(10_000))
@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
 /// Verifies prevouts using `non_witness_utxo` or wallet-held Taproot parents.
 ///
 /// Why needed: A PSBT creator can falsify input amounts to hide excessive fees.
-fn check_prevouts(wallet: &Wallet, psbt: &Psbt) -> anyhow::Result<()> {
+fn check_prevouts(wallet: &Wallet<KeychainKind>, psbt: &Psbt) -> anyhow::Result<()> {
     let inputs = psbt.inputs.iter().zip(&psbt.unsigned_tx.input);
 
     let all_amounts_committed = inputs.clone().all(|(input, txin)| {
@@ -78,7 +78,11 @@ fn is_anyone_can_pay(input: &psbt::Input) -> bool {
 }
 
 /// Identifies Taproot using a wallet-held or txid-verified parent, never `witness_utxo` alone.
-fn is_verified_taproot(wallet: &Wallet, input: &psbt::Input, outpoint: OutPoint) -> bool {
+fn is_verified_taproot(
+    wallet: &Wallet<KeychainKind>,
+    input: &psbt::Input,
+    outpoint: OutPoint,
+) -> bool {
     let spends_p2tr = |parent: &Transaction| {
         parent
             .output
@@ -96,7 +100,7 @@ fn is_verified_taproot(wallet: &Wallet, input: &psbt::Input, outpoint: OutPoint)
 
 /// Checks the supplied parent, or a wallet-held Taproot parent, against `witness_utxo`.
 fn check_input_amount(
-    wallet: &Wallet,
+    wallet: &Wallet<KeychainKind>,
     input: &psbt::Input,
     outpoint: OutPoint,
     i: usize,
@@ -172,7 +176,7 @@ mod tests {
         let descriptor = get_test_wpkh();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
         receive_output_in_latest_block(&mut wallet, Amount::from_sat(50_000));
-        let recipient = wallet.next_unused_address(KeychainKind::External);
+        let recipient = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder.drain_to(recipient.script_pubkey()).drain_wallet();
         let psbt = builder.finish().unwrap();
@@ -203,14 +207,17 @@ mod tests {
             (get_test_tr_single_sig(), get_test_wpkh()),
         ] {
             let (mut wallet, _) = get_funded_wallet(descriptor, change_descriptor);
-            let change_address = wallet.next_unused_address(KeychainKind::Internal).address;
+            let change_address = wallet
+                .next_unused_address(KeychainKind::Internal)
+                .unwrap()
+                .address;
             receive_output_to_address(
                 &mut wallet,
                 change_address,
                 Amount::from_sat(30_000),
                 ReceiveTo::Mempool(0),
             );
-            let recipient = wallet.next_unused_address(KeychainKind::External);
+            let recipient = wallet.next_unused_address(KeychainKind::External).unwrap();
             let mut builder = wallet.build_tx();
             builder.drain_to(recipient.script_pubkey()).drain_wallet();
             let psbt = builder.finish().unwrap();
@@ -267,7 +274,7 @@ mod tests {
         let descriptor = get_test_tr_single_sig_xprv();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
         receive_output_in_latest_block(&mut wallet, Amount::from_sat(30_000));
-        let recipient = wallet.next_unused_address(KeychainKind::External);
+        let recipient = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder
             .drain_to(recipient.script_pubkey())
@@ -305,7 +312,7 @@ mod tests {
         let descriptor = get_test_tr_single_sig_xprv();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
         receive_output_in_latest_block(&mut wallet, Amount::from_sat(30_000));
-        let recipient = wallet.next_unused_address(KeychainKind::External);
+        let recipient = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder
             .drain_to(recipient.script_pubkey())
@@ -334,7 +341,7 @@ mod tests {
         let sighash = EcdsaSighashType::NonePlusAnyoneCanPay;
         let descriptor = "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder
             .drain_to(addr.script_pubkey())
@@ -351,7 +358,7 @@ mod tests {
     fn test_check_sighashes_accepts_taproot_explicit_all_and_default() {
         let descriptor = get_test_tr_single_sig();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder
             .drain_to(addr.script_pubkey())
@@ -371,7 +378,7 @@ mod tests {
         let sighash = TapSighashType::NonePlusAnyoneCanPay;
         let descriptor = get_test_tr_single_sig();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
-        let addr = wallet.next_unused_address(KeychainKind::External);
+        let addr = wallet.next_unused_address(KeychainKind::External).unwrap();
         let mut builder = wallet.build_tx();
         builder
             .drain_to(addr.script_pubkey())
