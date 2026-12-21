@@ -39,23 +39,11 @@ impl IsDust for u64 {
 }
 
 pub(crate) fn check_nsequence_rbf(sequence: Sequence, csv: Sequence) -> bool {
-    // The nSequence value must enable relative timelocks
-    if !sequence.is_relative_lock_time() {
-        return false;
-    }
-
-    // Both values should be represented in the same unit (either time-based or
-    // block-height based)
-    if sequence.is_time_locked() != csv.is_time_locked() {
-        return false;
-    }
-
-    // The value should be at least `csv`
-    if sequence < csv {
-        return false;
-    }
-
-    true
+    // The nSequence value must enable relative timelocks, use the same unit as `csv` (either
+    // time-based or block-height based) and have a value of at least `csv`. As in BIP-68, only
+    // the lower 16 bits are compared.
+    csv.to_relative_lock_time()
+        .is_some_and(|csv| csv.is_implied_by_sequence(sequence))
 }
 
 // The Knuth shuffling algorithm based on the original [Fisher-Yates method](https://en.wikipedia.org/wiki/Fisher%E2%80%93Yates_shuffle)
@@ -157,6 +145,13 @@ mod test {
     fn test_check_nsequence_rbf_mask() {
         let result = check_nsequence_rbf(Sequence(0x3f + 10_000), Sequence(5000));
         assert!(result);
+    }
+
+    #[test]
+    fn test_check_nsequence_rbf_ignores_unused_bits() {
+        // Only the lower 16 bits encode the lock-time value, which is 1 here.
+        let result = check_nsequence_rbf(Sequence(0x0001_0001), Sequence(6));
+        assert!(!result);
     }
 
     #[test]

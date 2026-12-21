@@ -72,7 +72,9 @@ use crate::types::*;
 use crate::wallet::{
     coin_selection::{DefaultCoinSelectionAlgorithm, Excess, InsufficientFunds},
     error::{BuildFeeBumpError, CreateTxError, MiniscriptPsbtError},
-    tx_builder::{Condition, FeePolicy, TxBuilder, TxParams, timelock_condition},
+    tx_builder::{
+        Condition, FeePolicy, TxBuilder, TxParams, required_timelock, timelock_condition,
+    },
     utils::{SecpCtx, check_nsequence_rbf},
 };
 // Unstable bdk-tx imports — only active with --cfg bdk_wallet_unstable and feature = "bdk-tx".
@@ -1386,6 +1388,36 @@ impl Wallet {
                 rng,
             )
             .map_err(CreateTxError::CoinSelection)?;
+
+        // OP_CLTV fails when the nSequence of the spending input is final, whatever the
+        // nLockTime. Check each selected input against the policy of the keychain it belongs to.
+        // A foreign UTXO is checked only if its script belongs to one of the wallet's keychains:
+        // the spending policy of any other foreign script is unknown to the wallet.
+        for utxo in &coin_selection.selected {
+            let sequence = utxo.sequence().unwrap_or(n_sequence);
+            if sequence.enables_absolute_lock_time() {
+                continue;
+            }
+            let keychain = match utxo {
+                Utxo::Local(local) => Some(local.keychain),
+                Utxo::Foreign { .. } => self
+                    .tx_graph
+                    .index
+                    .index_of_spk(utxo.txout().script_pubkey.clone())
+                    .map(|&(keychain, _)| keychain),
+            };
+            // The condition set by the caller applies to the whole transaction, not to this input:
+            // an input of a policy with several spending paths may use a path without OP_CLTV.
+            let cltv = keychain.and_then(|keychain| {
+                self.public_descriptor(keychain)
+                    .lift()
+                    .ok()
+                    .and_then(|policy| required_timelock(&policy))
+            });
+            if let Some(cltv) = cltv {
+                return Err(CreateTxError::FinalSequenceCltv { sequence, cltv });
+            }
+        }
 
         let excess = &coin_selection.excess;
         tx.input = coin_selection

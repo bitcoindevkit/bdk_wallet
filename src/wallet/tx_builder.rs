@@ -37,7 +37,6 @@
 //! ```
 
 use alloc::{boxed::Box, vec::Vec};
-use core::cmp::max;
 use core::fmt;
 
 use alloc::sync::Arc;
@@ -100,10 +99,13 @@ impl Condition {
     }
 
     fn merge_nsequence(a: Sequence, b: Sequence) -> Result<Sequence, MixedTimelockUnits> {
-        if a.is_time_locked() != b.is_time_locked() {
-            Err(MixedTimelockUnits)
-        } else {
-            Ok(max(a, b))
+        // Compare the values as BIP-68 decodes them: only the type flag and the lower 16 bits
+        // count. A value with the disable flag set makes OP_CSV a no-op, so it requires nothing.
+        match (a.to_relative_lock_time(), b.to_relative_lock_time()) {
+            (Some(lock_a), Some(lock_b)) if !lock_a.is_same_unit(lock_b) => Err(MixedTimelockUnits),
+            (Some(lock_a), Some(lock_b)) if lock_b.is_implied_by(lock_a) => Ok(a),
+            (Some(_), None) => Ok(a),
+            _ => Ok(b),
         }
     }
 
@@ -169,6 +171,30 @@ pub(crate) fn timelock_condition(
         | semantic::Policy::Hash256(_)
         | semantic::Policy::Ripemd160(_)
         | semantic::Policy::Hash160(_) => Some(Condition::default()),
+    }
+}
+
+/// Returns the OP_CLTV lock time that every way of satisfying `policy` requires, if any.
+pub(crate) fn required_timelock(
+    policy: &semantic::Policy<DescriptorPublicKey>,
+) -> Option<absolute::LockTime> {
+    match policy {
+        semantic::Policy::After(t) => Some((*t).into()),
+        semantic::Policy::Thresh(thresh) => {
+            let required: Vec<_> = thresh
+                .iter()
+                .filter_map(|sub| required_timelock(sub))
+                .collect();
+            // A satisfaction can avoid OP_CLTV if `k` of the sub-policies don't need it.
+            if thresh.n() - required.len() >= thresh.k() {
+                None
+            } else if thresh.is_and() {
+                required.into_iter().max_by_key(|t| t.to_consensus_u32())
+            } else {
+                required.into_iter().min_by_key(|t| t.to_consensus_u32())
+            }
+        }
+        _ => None,
     }
 }
 
@@ -1126,6 +1152,28 @@ mod test {
     }
 
     #[test]
+    fn test_condition_merge_csv_bip68_fields() {
+        let six_blocks = Condition {
+            csv: Some(Sequence::from_height(6)),
+            timelock: None,
+        };
+        for other in [
+            // The 16-bit value is 1, the other bits are not part of the value.
+            Sequence(0x0001_0001),
+            // Relative lock-time disabled: OP_CSV requires nothing.
+            Sequence(0x8000_0006),
+            Sequence(0x8040_0006),
+        ] {
+            let other = Condition {
+                csv: Some(other),
+                timelock: None,
+            };
+            assert_eq!(six_blocks.merge(&other), Ok(six_blocks));
+            assert_eq!(other.merge(&six_blocks), Ok(six_blocks));
+        }
+    }
+
+    #[test]
     fn test_condition_merge_csv_and_cltv() {
         let csv = Condition {
             csv: Some(Sequence::from_height(6)),
@@ -1251,6 +1299,37 @@ mod test {
             Some(absolute::LockTime::from_time(500000200).unwrap())
         );
         assert_eq!(condition.csv, None);
+    }
+
+    #[test]
+    fn test_required_timelock() {
+        let a = "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f";
+        let b = "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766";
+        for (desc, expected) in [
+            // One path has no OP_CLTV.
+            (
+                format!("wsh(or_d(pk({a}),and_v(v:pk({b}),after(100))))"),
+                None,
+            ),
+            // Every path has OP_CLTV: the lowest value is required.
+            (
+                format!("wsh(or_i(and_v(v:pk({a}),after(200)),and_v(v:pk({b}),after(100))))"),
+                Some(100),
+            ),
+            // Both OP_CLTV are on the only path: the highest value is required.
+            (
+                format!("wsh(and_v(v:pk({a}),and_v(v:after(100),after(200))))"),
+                Some(200),
+            ),
+        ] {
+            let descriptor: ExtendedDescriptor = desc.parse().unwrap();
+            let expected = expected.map(|h| absolute::LockTime::from_height(h).unwrap());
+            assert_eq!(
+                required_timelock(&descriptor.lift().unwrap()),
+                expected,
+                "{desc}"
+            );
+        }
     }
 
     #[test]

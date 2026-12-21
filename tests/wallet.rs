@@ -551,6 +551,267 @@ fn test_create_tx_no_rbf_cltv() {
 }
 
 #[test]
+fn test_create_tx_csv_sequence_bip68_fields() {
+    // desc: wsh(and_v(v:pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW),older(6)))
+    let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
+    let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, get_test_single_sig_csv()));
+    let block = BlockId {
+        height: 2_006,
+        hash: BlockHash::all_zeros(),
+    };
+    insert_checkpoint(&mut wallet, block);
+    let addr = wallet.next_unused_address(KeychainKind::External);
+
+    for sequence in [
+        // The 16-bit value is 1, the other bits are not part of the value.
+        Sequence(0x0001_0001),
+        // Relative lock-time disabled.
+        Sequence(0x8000_0006),
+        // Time-based relative lock-time.
+        Sequence::from_512_second_intervals(6),
+    ] {
+        let mut builder = wallet.build_tx();
+        builder
+            .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+            .set_exact_sequence(sequence);
+        assert!(
+            matches!(builder.finish(),
+                Err(CreateTxError::RbfSequenceCsv { sequence: s, csv })
+                if s == sequence && csv == Sequence(6)),
+            "{sequence:#x} must not satisfy older(6)"
+        );
+    }
+
+    // The 16-bit value is 6, the other bits are not part of the value.
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .set_exact_sequence(Sequence(0x0001_0006));
+    let mut psbt = builder.finish().unwrap();
+    psbt.sign(&signer, wallet.secp_ctx()).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+}
+
+#[test]
+fn test_create_tx_final_sequence_cltv() {
+    let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_cltv());
+    let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, get_test_single_sig_cltv()));
+    let block = BlockId {
+        height: 100_000,
+        hash: BlockHash::all_zeros(),
+    };
+    insert_checkpoint(&mut wallet, block);
+    let addr = wallet.next_unused_address(KeychainKind::External);
+
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .set_exact_sequence(Sequence::MAX);
+    assert!(matches!(builder.finish(),
+        Err(CreateTxError::FinalSequenceCltv { sequence, cltv })
+        if sequence == Sequence::MAX && cltv.to_consensus_u32() == 100_000));
+
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .set_exact_sequence(Sequence::ENABLE_LOCKTIME_NO_RBF);
+    let mut psbt = builder.finish().unwrap();
+    assert_eq!(
+        psbt.unsigned_tx.input[0].sequence,
+        Sequence::ENABLE_LOCKTIME_NO_RBF
+    );
+    psbt.sign(&signer, wallet.secp_ctx()).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+}
+
+#[test]
+fn test_create_tx_final_sequence_cltv_per_keychain() {
+    // Only the change keychain has an OP_CLTV requirement.
+    let (desc, _) = get_test_wpkh_and_change_desc();
+    let (mut wallet, _) = get_funded_wallet(desc, get_test_single_sig_cltv());
+    let addr = wallet.next_unused_address(KeychainKind::External);
+
+    // Inputs from the other keychain can use a final nSequence.
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .set_exact_sequence(Sequence::MAX);
+    let psbt = builder.finish().unwrap();
+    assert_eq!(psbt.unsigned_tx.input.len(), 1);
+    assert_eq!(psbt.unsigned_tx.input[0].sequence, Sequence::MAX);
+
+    // Inputs from the timelocked keychain can't.
+    let change_addr = wallet.peek_address(KeychainKind::Internal, 0).address;
+    let block_id = wallet.latest_checkpoint().block_id();
+    let anchor = ConfirmationBlockTime {
+        block_id,
+        confirmation_time: 0,
+    };
+    let change_op =
+        receive_output_to_address(&mut wallet, change_addr, Amount::from_sat(30_000), anchor);
+    let mut builder = wallet.build_tx();
+    builder
+        .add_utxo(change_op)
+        .unwrap()
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .set_exact_sequence(Sequence::MAX);
+    assert_matches!(builder.finish(),
+        Err(CreateTxError::FinalSequenceCltv { sequence, cltv })
+        if sequence == Sequence::MAX && cltv.to_consensus_u32() == 100_000);
+}
+
+#[test]
+fn test_create_tx_foreign_utxo_final_sequence_cltv() {
+    let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_cltv());
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    // An output to the wallet's OP_CLTV script that the wallet doesn't track.
+    let prev_tx = Transaction {
+        version: transaction::Version::TWO,
+        lock_time: absolute::LockTime::ZERO,
+        input: vec![TxIn::default()],
+        output: vec![TxOut {
+            value: Amount::from_sat(30_000),
+            script_pubkey: addr.script_pubkey(),
+        }],
+    };
+    let outpoint = OutPoint::new(prev_tx.compute_txid(), 0);
+    let psbt_input = bitcoin::psbt::Input {
+        non_witness_utxo: Some(prev_tx),
+        ..Default::default()
+    };
+    let weight = wallet
+        .public_descriptor(KeychainKind::External)
+        .max_weight_to_satisfy()
+        .unwrap();
+
+    // `add_foreign_utxo` sets a final nSequence.
+    let mut builder = wallet.build_tx();
+    builder
+        .add_foreign_utxo(outpoint, psbt_input.clone(), weight)
+        .unwrap()
+        .manually_selected_only()
+        .drain_to(addr.script_pubkey());
+    assert_matches!(builder.finish(),
+        Err(CreateTxError::FinalSequenceCltv { sequence, cltv })
+        if sequence == Sequence::MAX && cltv.to_consensus_u32() == 100_000);
+
+    let mut builder = wallet.build_tx();
+    builder
+        .add_foreign_utxo_with_sequence(
+            outpoint,
+            psbt_input,
+            weight,
+            Sequence::ENABLE_LOCKTIME_NO_RBF,
+        )
+        .unwrap()
+        .manually_selected_only()
+        .drain_to(addr.script_pubkey());
+    let psbt = builder.finish().unwrap();
+    assert_eq!(
+        psbt.unsigned_tx.input[0].sequence,
+        Sequence::ENABLE_LOCKTIME_NO_RBF
+    );
+}
+
+#[test]
+fn test_create_tx_foreign_utxo_final_sequence_untimelocked_path() {
+    // The change keychain has a spending path without OP_CLTV.
+    let change_desc = "wsh(or_d(pk(cRjo6jqfVNP33HhSS76UhXETZsGTZYx8FMFvR9kpbtCSV1PmdZdu),and_v(v:pk(cMnkdebixpXMPfkcNEjjGin7s94hiehAH4mLbYkZoh9KSiNNmqC8),after(100000))))";
+    let (mut wallet, _) = get_funded_wallet(get_test_single_sig_cltv(), change_desc);
+    let block = BlockId {
+        height: 100_000,
+        hash: BlockHash::all_zeros(),
+    };
+    insert_checkpoint(&mut wallet, block);
+    let addr = wallet.next_unused_address(KeychainKind::External);
+    let local_op = wallet
+        .list_unspent()
+        .find(|utxo| utxo.keychain == KeychainKind::External)
+        .unwrap()
+        .outpoint;
+    // An output to the change script that the wallet doesn't track.
+    let prev_tx = Transaction {
+        version: transaction::Version::TWO,
+        lock_time: absolute::LockTime::ZERO,
+        input: vec![TxIn::default()],
+        output: vec![TxOut {
+            value: Amount::from_sat(30_000),
+            script_pubkey: wallet
+                .peek_address(KeychainKind::Internal, 0)
+                .script_pubkey(),
+        }],
+    };
+    let outpoint = OutPoint::new(prev_tx.compute_txid(), 0);
+    let psbt_input = bitcoin::psbt::Input {
+        non_witness_utxo: Some(prev_tx),
+        ..Default::default()
+    };
+    let weight = wallet
+        .public_descriptor(KeychainKind::Internal)
+        .max_weight_to_satisfy()
+        .unwrap();
+
+    // The local input needs OP_CLTV, the foreign input takes the path without it and keeps the
+    // final nSequence set by `add_foreign_utxo`.
+    let mut builder = wallet.build_tx();
+    builder
+        .add_utxo(local_op)
+        .unwrap()
+        .add_foreign_utxo(outpoint, psbt_input, weight)
+        .unwrap()
+        .manually_selected_only()
+        .drain_to(addr.script_pubkey())
+        .set_condition(Condition {
+            csv: None,
+            timelock: Some(absolute::LockTime::from_height(100_000).unwrap()),
+        });
+    let psbt = builder.finish().unwrap();
+    assert_eq!(psbt.unsigned_tx.lock_time.to_consensus_u32(), 100_000);
+    let sequence_of = |op: OutPoint| {
+        psbt.unsigned_tx
+            .input
+            .iter()
+            .find(|txin| txin.previous_output == op)
+            .unwrap()
+            .sequence
+    };
+    assert_eq!(sequence_of(outpoint), Sequence::MAX);
+    assert_eq!(sequence_of(local_op), Sequence::ENABLE_RBF_NO_LOCKTIME);
+}
+
+#[test]
+fn test_create_tx_csv_merged_keychain_requirements() {
+    // The 16-bit value of older(65537) is 1 block, less than older(6) of the change keychain.
+    let desc =
+        "wsh(and_v(v:pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW),older(65537)))";
+    let change_desc =
+        "wsh(and_v(v:pk(cRjo6jqfVNP33HhSS76UhXETZsGTZYx8FMFvR9kpbtCSV1PmdZdu),older(6)))";
+    let (mut wallet, _) = get_funded_wallet(desc, change_desc);
+    let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, desc));
+    let block = BlockId {
+        height: 2_006,
+        hash: BlockHash::all_zeros(),
+    };
+    insert_checkpoint(&mut wallet, block);
+    let addr = wallet.next_unused_address(KeychainKind::External);
+
+    let mut builder = wallet.build_tx();
+    builder
+        .add_recipient(addr.script_pubkey(), Amount::from_sat(25_000))
+        .set_exact_sequence(Sequence(1));
+    assert_matches!(builder.finish(),
+        Err(CreateTxError::RbfSequenceCsv { sequence, csv })
+        if sequence == Sequence(1) && csv == Sequence(6));
+
+    let mut builder = wallet.build_tx();
+    builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
+    let mut psbt = builder.finish().unwrap();
+    assert_eq!(psbt.unsigned_tx.input[0].sequence, Sequence(6));
+    psbt.sign(&signer, wallet.secp_ctx()).unwrap();
+    assert!(wallet.finalize_psbt(&mut psbt).unwrap());
+}
+
+#[test]
 fn test_create_tx_custom_rbf_sequence() {
     let (mut wallet, _) = get_funded_wallet_wpkh();
     let addr = wallet.next_unused_address(KeychainKind::External);

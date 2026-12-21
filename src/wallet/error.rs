@@ -189,6 +189,13 @@ pub enum CreateTxError {
         /// Required OP_CSV `Sequence`
         csv: Sequence,
     },
+    /// Cannot use a final `Sequence`, which disables `nLockTime`, given a required OP_CLTV
+    FinalSequenceCltv {
+        /// Given final `Sequence`
+        sequence: Sequence,
+        /// Required OP_CLTV `LockTime`
+        cltv: absolute::LockTime,
+    },
     /// When bumping a tx the absolute fee requested is lower than replaced tx absolute fee
     FeeTooLow {
         /// Required fee absolute value [`Amount`]
@@ -256,6 +263,12 @@ impl fmt::Display for CreateTxError {
                 write!(
                     f,
                     "Cannot enable RBF with nSequence `{sequence}` given a required OP_CSV of `{csv}`"
+                )
+            }
+            CreateTxError::FinalSequenceCltv { sequence, cltv } => {
+                write!(
+                    f,
+                    "Cannot use final nSequence `{sequence}` given a required OP_CLTV of `{cltv}`"
                 )
             }
             CreateTxError::FeeTooLow { required } => {
