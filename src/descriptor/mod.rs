@@ -378,16 +378,19 @@ pub(crate) trait DescriptorMeta {
     fn derive_from_hd_keypaths(
         &self,
         hd_keypaths: &HdKeyPaths,
+        utxo: Option<&TxOut>,
         secp: &SecpCtx,
     ) -> Option<DerivedDescriptor>;
     fn derive_from_tap_key_origins(
         &self,
         tap_key_origins: &TapKeyOrigins,
+        utxo: Option<&TxOut>,
         secp: &SecpCtx,
     ) -> Option<DerivedDescriptor>;
     fn derive_from_psbt_key_origins(
         &self,
-        key_origins: BTreeMap<Fingerprint, (&DerivationPath, SinglePubKey)>,
+        key_origins: Vec<(&KeySource, SinglePubKey)>,
+        utxo: Option<&TxOut>,
         secp: &SecpCtx,
     ) -> Option<DerivedDescriptor>;
     fn derive_from_psbt_input(
@@ -431,7 +434,8 @@ impl DescriptorMeta for ExtendedDescriptor {
 
     fn derive_from_psbt_key_origins(
         &self,
-        key_origins: BTreeMap<Fingerprint, (&DerivationPath, SinglePubKey)>,
+        key_origins: Vec<(&KeySource, SinglePubKey)>,
+        utxo: Option<&TxOut>,
         secp: &SecpCtx,
     ) -> Option<DerivedDescriptor> {
         // Ensure that deriving `xpub` with `path` yields `expected`.
@@ -449,7 +453,8 @@ impl DescriptorMeta for ExtendedDescriptor {
                 }
             };
 
-        let mut path_found = None;
+        let has_wildcard = self.has_wildcard();
+        let mut derived_descriptor = None;
 
         // Using `for_any_key` should make this stop as soon as we return `true`.
         self.for_any_key(|key| {
@@ -459,90 +464,77 @@ impl DescriptorMeta for ExtendedDescriptor {
                 // from the full path found in `key_origins` and save it in
                 // `derive_path`. We expect this to be a derivation path of length 1
                 // if the key is `wildcard` and an empty path otherwise.
-                let root_fingerprint = xpub.root_fingerprint(secp);
-                let derive_path = key_origins
-                    .get_key_value(&root_fingerprint)
-                    .and_then(|(fingerprint, (path, expected))| {
-                        xpub.matches(&(*fingerprint, (*path).clone()), secp)
-                            .zip(Some((path, expected)))
-                    })
-                    .and_then(|(prefix, (full_path, expected))| {
-                        let derive_path = full_path
-                            .into_iter()
-                            .skip(prefix.into_iter().count())
-                            .cloned()
-                            .collect::<DerivationPath>();
+                //
+                // A wildcard can also match the origin of a fixed key, so when a UTXO is available,
+                // keep looking if the script doesn't match.
+                derived_descriptor = key_origins.iter().find_map(|(key_source, expected)| {
+                    let prefix = xpub.matches(key_source, secp)?;
+                    let (_, full_path) = key_source;
+                    let derive_path = full_path
+                        .into_iter()
+                        .skip(prefix.into_iter().count())
+                        .cloned()
+                        .collect::<DerivationPath>();
 
-                        // `derive_path` only contains the replacement index for the wildcard, if
-                        // present, or an empty path for fixed descriptors. To verify the key we
-                        // also need the normal steps that come before the wildcard, so we take them
-                        // directly from `xpub` and then append the final index.
-                        if verify_key(
-                            xpub,
-                            &xpub.derivation_path.extend(derive_path.clone()),
-                            expected,
-                        ) {
-                            Some(derive_path)
-                        } else {
-                            None
-                        }
-                    });
+                    let index = match derive_path.as_ref() {
+                        [ChildNumber::Normal { index }] => *index,
+                        // A fixed key only tells us the index if the whole descriptor is fixed.
+                        [] if !has_wildcard => 0,
+                        // Ignore hardened wildcards and origins without an index.
+                        _ => return None,
+                    };
 
-                match derive_path {
-                    Some(path) if xpub.wildcard != Wildcard::None && path.len() == 1 => {
-                        // Ignore hardened wildcards.
-                        if let ChildNumber::Normal { index } = path[0] {
-                            path_found = Some(index);
-                            return true;
-                        }
+                    // `derive_path` only contains the replacement index for the wildcard, if
+                    // present, or an empty path for fixed descriptors. To verify the key we
+                    // also need the normal steps that come before the wildcard, so we take them
+                    // directly from `xpub` and then append the final index.
+                    if !verify_key(xpub, &xpub.derivation_path.extend(derive_path), expected) {
+                        return None;
                     }
-                    Some(path) if xpub.wildcard == Wildcard::None && path.is_empty() => {
-                        path_found = Some(0);
-                        return true;
-                    }
-                    _ => {}
-                }
+
+                    let derived = self
+                        .at_derivation_index(index)
+                        .expect("We ignore hardened wildcards");
+
+                    // A matching key doesn't imply that the whole descriptor matches.
+                    utxo.is_none_or(|utxo| derived.script_pubkey() == utxo.script_pubkey)
+                        .then_some(derived)
+                });
             }
 
-            false
+            derived_descriptor.is_some()
         });
 
-        path_found.map(|path| {
-            self.at_derivation_index(path)
-                .expect("We ignore hardened wildcards")
-        })
+        derived_descriptor
     }
 
     fn derive_from_hd_keypaths(
         &self,
         hd_keypaths: &HdKeyPaths,
+        utxo: Option<&TxOut>,
         secp: &SecpCtx,
     ) -> Option<DerivedDescriptor> {
         // "Convert" an `hd_keypaths` map to the format required by `derive_from_psbt_key_origins`.
         let key_origins = hd_keypaths
             .iter()
-            .map(|(pk, (fingerprint, path))| {
-                (
-                    *fingerprint,
-                    (path, SinglePubKey::FullKey(PublicKey::new(*pk))),
-                )
-            })
+            .map(|(pk, key_source)| (key_source, SinglePubKey::FullKey(PublicKey::new(*pk))))
             .collect();
-        self.derive_from_psbt_key_origins(key_origins, secp)
+        self.derive_from_psbt_key_origins(key_origins, utxo, secp)
     }
 
     fn derive_from_tap_key_origins(
         &self,
         tap_key_origins: &TapKeyOrigins,
+        utxo: Option<&TxOut>,
         secp: &SecpCtx,
     ) -> Option<DerivedDescriptor> {
         // "Convert" a `tap_key_origins` map to the format required by
         // `derive_from_psbt_key_origins`.
         let key_origins = tap_key_origins
             .iter()
-            .map(|(pk, (_, (fingerprint, path)))| (*fingerprint, (path, SinglePubKey::XOnly(*pk))))
+            .map(|(pk, (_, key_source))| (key_source, SinglePubKey::XOnly(*pk)))
             .collect();
-        self.derive_from_psbt_key_origins(key_origins, secp)
+        self.derive_from_psbt_key_origins(key_origins, utxo, secp)
     }
 
     fn derive_from_psbt_input(
@@ -551,10 +543,14 @@ impl DescriptorMeta for ExtendedDescriptor {
         utxo: Option<TxOut>,
         secp: &SecpCtx,
     ) -> Option<DerivedDescriptor> {
-        if let Some(derived) = self.derive_from_hd_keypaths(&psbt_input.bip32_derivation, secp) {
+        if let Some(derived) =
+            self.derive_from_hd_keypaths(&psbt_input.bip32_derivation, utxo.as_ref(), secp)
+        {
             return Some(derived);
         }
-        if let Some(derived) = self.derive_from_tap_key_origins(&psbt_input.tap_key_origins, secp) {
+        if let Some(derived) =
+            self.derive_from_tap_key_origins(&psbt_input.tap_key_origins, utxo.as_ref(), secp)
+        {
             return Some(derived);
         }
         if self.has_wildcard() {
