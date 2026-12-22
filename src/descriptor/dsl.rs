@@ -335,7 +335,12 @@ macro_rules! parse_tap_tree {
         use $crate::miniscript::descriptor::TapTree;
 
         $crate::fragment!( $op ( $( $minisc )* ) )
-            .map(|(a_minisc, a_keymap, a_network_kinds)| (TapTree::Leaf(Arc::new(a_minisc)), a_keymap, a_network_kinds))
+            .and_then(|(a_minisc, a_keymap, a_network_kinds)| {
+                // `Tr::new` doesn't run the top-level checks on its leaves
+                <$crate::miniscript::Tap as $crate::miniscript::ScriptContext>::top_level_checks(&a_minisc)?;
+
+                Ok((TapTree::Leaf(Arc::new(a_minisc)), a_keymap, a_network_kinds))
+            })
     }};
 }
 
@@ -819,6 +824,7 @@ mod test {
     use alloc::string::ToString;
     use core::str::FromStr;
 
+    use assert_matches::assert_matches;
     use bitcoin::{Network, NetworkKind, PrivateKey, bip32, secp256k1::Secp256k1};
     use miniscript::{
         Descriptor, Legacy, Segwitv0,
@@ -1258,6 +1264,28 @@ mod test {
             descriptor.to_string(),
             "tr(02e96fe52ef0e22d2f131dd425ce1893073a3c6ad20e8cac36726393dfb4856a4c,pk(02e96fe52ef0e22d2f131dd425ce1893073a3c6ad20e8cac36726393dfb4856a4c))#lzl2vmc7"
         )
+    }
+
+    #[test]
+    fn test_dsl_tr_rejects_non_top_level_leaves() {
+        let private_key =
+            PrivateKey::from_wif("cSQPHDBwXGjVzWRqAHm6zfvQhaTuj1f2bFH58h55ghbjtFwvmeXR").unwrap();
+
+        let result = descriptor!(tr(private_key, pk_h(private_key)));
+        assert_matches!(
+            result,
+            Err(DescriptorError::Miniscript(miniscript::Error::NonTopLevel(
+                _
+            )))
+        );
+
+        let result = descriptor!(tr(private_key, { pk(private_key), { pk(private_key), and_v(v:pk(private_key), v:pk(private_key)) } }));
+        assert_matches!(
+            result,
+            Err(DescriptorError::Miniscript(miniscript::Error::NonTopLevel(
+                _
+            )))
+        );
     }
 
     #[test]
