@@ -210,6 +210,14 @@ impl IntoWalletDescriptor for (ExtendedDescriptor, KeyMap) {
             Err(TranslateErr::OuterError(e)) => return Err(e.into()),
         }
 
+        // The public form of a WIF key has no network, so check the secret key instead.
+        let has_invalid_wif = self.1.values().any(|secret| {
+            matches!(secret, DescriptorSecretKey::Single(wif) if wif.key.network != network_kind)
+        });
+        if has_invalid_wif {
+            return Err(DescriptorError::Key(KeyError::InvalidNetworkKind));
+        }
+
         Ok(self)
     }
 }
@@ -876,6 +884,25 @@ mod test {
             desc,
             Err(DescriptorError::Key(KeyError::InvalidNetworkKind))
         );
+    }
+
+    /// A WIF key in a descriptor string is only accepted for the network kind it encodes.
+    #[test]
+    fn test_descriptor_from_str_with_wif_network_kind() {
+        let secp = Secp256k1::new();
+        let test_wif = "wpkh(cMahea7zqjxrtgAbB7LSGbcQUr1uX1ojuat9jZodMN87JcbXMTcA)";
+        let main_wif = "wpkh(KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn)";
+
+        for (desc, valid, invalid) in [
+            (test_wif, NetworkKind::Test, NetworkKind::Main),
+            (main_wif, NetworkKind::Main, NetworkKind::Test),
+        ] {
+            assert!(desc.into_wallet_descriptor(&secp, valid).is_ok());
+            assert_matches!(
+                desc.into_wallet_descriptor(&secp, invalid),
+                Err(DescriptorError::Key(KeyError::InvalidNetworkKind))
+            );
+        }
     }
 
     // Test IntoWalletDescriptor trait from the output of the `descriptor!()` macro.
