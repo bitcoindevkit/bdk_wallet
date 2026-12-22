@@ -418,6 +418,10 @@ impl Wallet {
     /// Note that descriptor secret keys are not persisted to the db. The recommended signing
     /// flow is to keep signing keys outside the wallet and pass them to [`bitcoin::Psbt::sign`]
     /// with [`Wallet::secp_ctx`].
+    /// Unlike [`Wallet::sign`] with [`SignOptions::default`], [`bitcoin::Psbt::sign`] signs any
+    /// sighash type the PSBT asks for and trusts `witness_utxo` amounts, so check sighash types
+    /// and prevouts before signing a PSBT you did not build. The [`signing_checks`] example shows
+    /// how.
     /// [`Wallet::sign_with_signers`] supports caller-owned [`SignersContainer`]s while the
     /// [`signer`] module is phased out.
     /// You can check the wallet's descriptors are what you expect with [`LoadParams::descriptor`].
@@ -454,6 +458,8 @@ impl Wallet {
     /// # Ok(())
     /// # }
     /// ```
+    ///
+    /// [`signing_checks`]: https://github.com/bitcoindevkit/bdk_wallet/blob/release/3.x/examples/signing_checks.rs
     pub fn load() -> LoadParams {
         LoadParams::new()
     }
@@ -1179,7 +1185,7 @@ impl Wallet {
     /// See [the `signer` module](signer) for an example.
     #[deprecated(
         since = "3.2.0",
-        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. If you rely on SignOptions, use Wallet::sign_with_signers with caller-owned SignersContainers."
+        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. bitcoin::Psbt::sign does not apply the SignOptions default checks, so check sighash types and prevouts first (see the signing_checks example). To keep SignOptions, including its defaults, use Wallet::sign_with_signers with caller-owned SignersContainers."
     )]
     pub fn add_signer(
         &mut self,
@@ -1201,7 +1207,7 @@ impl Wallet {
     /// know the context (segwit, taproot, etc) in which to create signatures.
     #[deprecated(
         since = "3.2.0",
-        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. If you rely on SignOptions, use Wallet::sign_with_signers with caller-owned SignersContainers."
+        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. bitcoin::Psbt::sign does not apply the SignOptions default checks, so check sighash types and prevouts first (see the signing_checks example). To keep SignOptions, including its defaults, use Wallet::sign_with_signers with caller-owned SignersContainers."
     )]
     pub fn set_keymap(&mut self, keychain: KeychainKind, keymap: KeyMap) {
         let wallet_signers = match keychain {
@@ -1216,7 +1222,7 @@ impl Wallet {
     /// Set the keymap for each keychain.
     #[deprecated(
         since = "3.2.0",
-        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. If you rely on SignOptions, use Wallet::sign_with_signers with caller-owned SignersContainers."
+        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. bitcoin::Psbt::sign does not apply the SignOptions default checks, so check sighash types and prevouts first (see the signing_checks example). To keep SignOptions, including its defaults, use Wallet::sign_with_signers with caller-owned SignersContainers."
     )]
     #[allow(deprecated)]
     pub fn set_keymaps(&mut self, keymaps: impl IntoIterator<Item = (KeychainKind, KeyMap)>) {
@@ -1247,7 +1253,7 @@ impl Wallet {
     /// ```
     #[deprecated(
         since = "3.2.0",
-        note = "the Wallet is being phased out as a key store; keep your own KeyMap or Xpriv instead. If you rely on SignOptions, use Wallet::sign_with_signers with caller-owned SignersContainers."
+        note = "the Wallet is being phased out as a key store; keep your own KeyMap or Xpriv instead. bitcoin::Psbt::sign does not apply the SignOptions default checks, so check sighash types and prevouts first (see the signing_checks example). To keep SignOptions, including its defaults, use Wallet::sign_with_signers with caller-owned SignersContainers."
     )]
     pub fn get_signers(&self, keychain: KeychainKind) -> Arc<SignersContainer> {
         match keychain {
@@ -1880,7 +1886,7 @@ impl Wallet {
     /// ```
     #[deprecated(
         since = "3.2.0",
-        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. If you rely on SignOptions, use Wallet::sign_with_signers with caller-owned SignersContainers."
+        note = "use your KeyMap or Xpriv with bitcoin::Psbt::sign and wallet.secp_ctx() for software signing, or use your own signer for hardware signing. bitcoin::Psbt::sign does not apply the SignOptions default checks, so check sighash types and prevouts first (see the signing_checks example). To keep SignOptions, including its defaults, use Wallet::sign_with_signers with caller-owned SignersContainers."
     )]
     pub fn sign(&self, psbt: &mut Psbt, sign_options: SignOptions) -> Result<bool, SignerError> {
         self.sign_with_signers(

@@ -18,6 +18,12 @@
 //! you should sign PSBTs with [`bitcoin::Psbt::sign`] (software signing), or have your own signer
 //! (hardware signing).
 //!
+//! [`bitcoin::Psbt::sign`] does not apply the [`SignOptions`] default checks: it signs any sighash
+//! type the PSBT asks for and trusts `witness_utxo` amounts. Check sighash types and prevouts
+//! before signing a PSBT you did not build. The [`signing_checks`] example shows how.
+//!
+//! [`signing_checks`]: https://github.com/bitcoindevkit/bdk_wallet/blob/release/3.x/examples/signing_checks.rs
+//!
 //! ```
 //! # use alloc::sync::Arc;
 //! # use core::str::FromStr;
