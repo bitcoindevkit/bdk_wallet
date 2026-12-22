@@ -603,6 +603,7 @@ mod test {
     use bitcoin::secp256k1::Secp256k1;
     use bitcoin::{NetworkKind, ScriptBuf};
     use bitcoin::{Psbt, bip32};
+    use miniscript::psbt::PsbtInputExt;
 
     use super::*;
     use crate::psbt::PsbtUtils;
@@ -1015,5 +1016,92 @@ mod test {
             result.is_none(),
             "should return None rather than panicking on hardened derivation in PSBT key origins"
         );
+    }
+
+    fn psbt_input_with_key_origins(descriptor: &DerivedDescriptor) -> psbt::Input {
+        let mut psbt_input = psbt::Input::default();
+        psbt_input
+            .update_with_descriptor_unchecked(descriptor)
+            .unwrap();
+        psbt_input
+    }
+
+    #[test]
+    fn test_derive_from_psbt_input_shared_fingerprint() {
+        // The ranged key is visited first in all of them, `tr` visits its leaves before the
+        // internal key.
+        for descriptor in [
+            "wsh(multi(1,tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*,tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/5))",
+            "wsh(multi(1,tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/*,tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK))",
+            "tr(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/5,pk(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*))",
+            "wsh(multi(1,[00000000]tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*,[00000000]tpubDDpWvmUrPZrhSPmUzCMBHffvC3HyMAPnWDSAQNBTnj1iZeJa7BZQEttFiP4DS4GCcXQHezdXhn86Hj6LHX5EDstXPWrMaSneRWM8yUf6NFd/0/5))",
+        ] {
+            let descriptor = Descriptor::<DescriptorPublicKey>::from_str(descriptor).unwrap();
+            // Key origins are sorted by public key, so their order depends on the index.
+            for index in 0..10 {
+                let expected = descriptor.at_derivation_index(index).unwrap();
+                let psbt_input = psbt_input_with_key_origins(&expected);
+
+                let derived =
+                    descriptor.derive_from_psbt_input(&psbt_input, None, &Secp256k1::new());
+                assert_eq!(derived, Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn test_derive_from_psbt_input_fixed_key_before_ranged_key() {
+        let descriptor = Descriptor::<DescriptorPublicKey>::from_str(
+            "wsh(multi(1,tpubDDpWvmUrPZrhSPmUzCMBHffvC3HyMAPnWDSAQNBTnj1iZeJa7BZQEttFiP4DS4GCcXQHezdXhn86Hj6LHX5EDstXPWrMaSneRWM8yUf6NFd/5,tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*))",
+        )
+        .unwrap();
+        let expected = descriptor.at_derivation_index(1).unwrap();
+        let psbt_input = psbt_input_with_key_origins(&expected);
+
+        // Omit the UTXO so the script check can't hide a wrong index.
+        let derived = descriptor.derive_from_psbt_input(&psbt_input, None, &Secp256k1::new());
+        assert_eq!(derived, Some(expected));
+    }
+
+    #[test]
+    fn test_derive_from_psbt_input_ranged_key_matches_fixed_key_origin() {
+        let descriptor = Descriptor::<DescriptorPublicKey>::from_str(
+            "wsh(multi(1,tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*,tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/7))",
+        )
+        .unwrap();
+        // The origin of the fixed key sorts first at index 1 and last at index 11.
+        for index in [1, 11] {
+            let expected = descriptor.at_derivation_index(index).unwrap();
+            let psbt_input = psbt_input_with_key_origins(&expected);
+            let utxo = TxOut::minimal_non_dust(expected.script_pubkey());
+
+            let derived =
+                descriptor.derive_from_psbt_input(&psbt_input, Some(utxo), &Secp256k1::new());
+            assert_eq!(derived, Some(expected));
+        }
+    }
+
+    #[test]
+    fn test_derive_from_psbt_input_utxo_script_mismatch() {
+        let descriptor = Descriptor::<DescriptorPublicKey>::from_str("wpkh(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*)").unwrap();
+        let spent = Descriptor::<DescriptorPublicKey>::from_str("pkh(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*)")
+            .unwrap()
+            .at_derivation_index(1)
+            .unwrap();
+        let psbt_input = psbt_input_with_key_origins(&spent);
+        let utxo = TxOut::minimal_non_dust(spent.script_pubkey());
+
+        let derived = descriptor.derive_from_psbt_input(&psbt_input, Some(utxo), &Secp256k1::new());
+        assert_eq!(derived, None);
+    }
+
+    #[test]
+    fn test_derive_from_psbt_input_fixed_descriptor_without_utxo() {
+        let descriptor = Descriptor::<DescriptorPublicKey>::from_str("wpkh(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/5)").unwrap();
+        let expected = descriptor.at_derivation_index(0).unwrap();
+        let psbt_input = psbt_input_with_key_origins(&expected);
+
+        let derived = descriptor.derive_from_psbt_input(&psbt_input, None, &Secp256k1::new());
+        assert_eq!(derived, Some(expected));
     }
 }
