@@ -95,7 +95,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::ops::{Bound::Included, Deref};
 
-use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, Xpriv};
+use bitcoin::bip32::{DerivationPath, Fingerprint, Xpriv};
 use bitcoin::hashes::hash160;
 use bitcoin::psbt::PsbtSighashType;
 use bitcoin::secp256k1::Message;
@@ -350,12 +350,15 @@ impl InputSigner for SignerWrapper<DescriptorXKey<Xpriv>> {
             .tap_key_origins
             .iter()
             .map(|(pk, (_, keysource))| (SinglePubKey::XOnly(*pk), keysource));
-        let (public_key, full_path) = match psbt.inputs[input_index]
+        // A matching origin is only a hint: other keys in the input may have the same one. Keep
+        // searching until an entry's public key is the one we derive.
+        let mut origin_matched = false;
+        let derived_key = psbt.inputs[input_index]
             .bip32_derivation
             .iter()
             .map(|(pk, keysource)| (SinglePubKey::FullKey(PublicKey::new(*pk)), keysource))
             .chain(tap_key_origins)
-            .find_map(|(pk, keysource)| {
+            .find_map(|(public_key, keysource)| {
                 self.matches(keysource, secp)?;
                 // `matches()` ignores the wildcard's final path step, so verify its
                 // hardness against `self.wildcard` separately.
@@ -369,44 +372,48 @@ impl InputSigner for SignerWrapper<DescriptorXKey<Xpriv>> {
                         matches!(last_step, Some(step) if step.is_hardened())
                     }
                 };
-                if wildcard_step_is_valid {
-                    Some((pk, keysource.1.clone()))
-                } else {
-                    None
+                if !wildcard_step_is_valid {
+                    return None;
                 }
-            }) {
-            Some((pk, full_path)) => (pk, full_path),
-            None => return Ok(()),
-        };
+                origin_matched = true;
 
-        let derived_key = match self.origin.clone() {
-            Some((_fingerprint, origin_path)) => {
-                let deriv_path = DerivationPath::from(
-                    &full_path.into_iter().cloned().collect::<Vec<ChildNumber>>()
-                        [origin_path.len()..],
-                );
-                self.xkey.derive_priv(secp, &deriv_path).unwrap()
+                let full_path = &keysource.1;
+                let derived_key = match &self.origin {
+                    Some((_fingerprint, origin_path)) => {
+                        let deriv_path =
+                            DerivationPath::from(&full_path.as_ref()[origin_path.len()..]);
+                        self.xkey.derive_priv(secp, &deriv_path).unwrap()
+                    }
+                    None => self.xkey.derive_priv(secp, full_path).unwrap(),
+                };
+
+                let computed_pk =
+                    secp256k1::PublicKey::from_secret_key(secp, &derived_key.private_key);
+                let is_ours = match public_key {
+                    SinglePubKey::FullKey(pk) => pk.inner == computed_pk,
+                    SinglePubKey::XOnly(x_only) => XOnlyPublicKey::from(computed_pk) == x_only,
+                };
+                is_ours.then_some(derived_key)
+            });
+
+        match derived_key {
+            Some(derived_key) => {
+                // HD wallets imply compressed keys
+                let priv_key = PrivateKey {
+                    compressed: true,
+                    network: self.xkey.network,
+                    inner: derived_key.private_key,
+                };
+
+                SignerWrapper::new(priv_key, self.ctx).sign_input(
+                    psbt,
+                    input_index,
+                    sign_options,
+                    secp,
+                )
             }
-            None => self.xkey.derive_priv(secp, &full_path).unwrap(),
-        };
-
-        let computed_pk = secp256k1::PublicKey::from_secret_key(secp, &derived_key.private_key);
-        let valid_key = match public_key {
-            SinglePubKey::FullKey(pk) if pk.inner == computed_pk => true,
-            SinglePubKey::XOnly(x_only) if XOnlyPublicKey::from(computed_pk) == x_only => true,
-            _ => false,
-        };
-        if !valid_key {
-            Err(SignerError::InvalidKey)
-        } else {
-            // HD wallets imply compressed keys
-            let priv_key = PrivateKey {
-                compressed: true,
-                network: self.xkey.network,
-                inner: derived_key.private_key,
-            };
-
-            SignerWrapper::new(priv_key, self.ctx).sign_input(psbt, input_index, sign_options, secp)
+            None if origin_matched => Err(SignerError::InvalidKey),
+            None => Ok(()),
         }
     }
 }
