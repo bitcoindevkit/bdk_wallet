@@ -145,6 +145,33 @@ fn test_psbt_fee_rate_with_missing_txout() {
     assert!(pkh_psbt.fee_rate().is_none());
 }
 
+#[test]
+fn test_psbt_fee_rate_above_default_max_fee_rate() {
+    use psbt::PsbtUtils;
+
+    let descriptor = "wpkh(tprv8ZgxMBicQKsPd3EupYiPRhaMooHKUHJxNsTfYuScep13go8QFfHdtkG9nRkFGb7busX4isf6X9dURGCoKgitaApQ6MupRhZMcELAxTBRJgS/*)";
+    let (mut wallet, _) = get_funded_wallet_single(descriptor);
+    receive_output_in_latest_block(&mut wallet, Amount::ONE_BTC);
+    let addr = wallet.peek_address(KeychainKind::External, 0);
+    let mut builder = wallet.build_tx();
+    builder.add_recipient(addr.script_pubkey(), Amount::from_sat(100_000));
+    builder.fee_absolute(Amount::from_sat(10_000_000));
+    let mut psbt = builder.finish().unwrap();
+    let unfinalized_fee_rate = psbt.fee_rate().unwrap();
+    assert!(unfinalized_fee_rate > Psbt::DEFAULT_MAX_FEE_RATE);
+
+    let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
+    psbt.sign(&signer, wallet.secp_ctx()).unwrap();
+    let finalized = wallet.finalize_psbt(&mut psbt).unwrap();
+    assert!(finalized);
+
+    let weight = psbt.clone().extract_tx_unchecked_fee_rate().weight();
+    let finalized_fee_rate = psbt.fee_rate().unwrap();
+    assert_eq!(finalized_fee_rate, psbt.fee_amount().unwrap() / weight);
+    assert!(finalized_fee_rate > Psbt::DEFAULT_MAX_FEE_RATE);
+    assert!(finalized_fee_rate < unfinalized_fee_rate);
+}
+
 // wpkh PSBT with bip32_derivation populated, derived from
 // tprv8ZgxMBicQKsPdy6LMhUtFHAgpocR8GC6QmwMSFpZs7h6Eziw3SpThFfczTDh5rW2krkqffa11UpX3XkeTTB2FvzZKWXqPY54Y6Rq4AQ5R8L
 const WPKH_PSBT_WITH_DERIVATION: &str = "cHNidP8BAHECAAAAAbOlV/kRKdNVk6Wn2cay5JUvpFw4tEsKWylqu+HfPKDyAAAAAAD9////ArObAAAAAAAAFgAU2+Ijq+8PDcPUGgHQqOPg9+6n9h8QJwAAAAAAABYAFKENkldInmhd2gMGYjkNwXeFL68T0AcAAAABAHEBAAAAATCzgdcz18YZK+8oNpJzqjM8ErFYW3hJLi+bO4bjmQrRAAAAAAD/////AlDDAAAAAAAAFgAUoQ2SV0ieaF3aAwZiOQ3Bd4UvrxOoYQAAAAAAABYAFIgWLNSQrRaGsRyWtCHaqeauCPYsAAAAAAEBH1DDAAAAAAAAFgAUoQ2SV0ieaF3aAwZiOQ3Bd4UvrxMiBgLOtp4iMz+DVWxdHvunWgM0a/PVLPvTn8XSTe0DTvfZ9Bjic/5CVAAAgAEAAIAAAACAAAAAAAAAAAAAIgIDxWYngmqPgL3saGZ4NTgcy5W/XINU8lkqnqjKC+oJuRwY4nP+QlQAAIABAACAAAAAgAEAAAAAAAAAACICAs62niIzP4NVbF0e+6daAzRr89Us+9OfxdJN7QNO99n0GOJz/kJUAACAAQAAgAAAAIAAAAAAAAAAAAA=";
