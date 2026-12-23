@@ -1909,7 +1909,12 @@ impl Wallet {
                         || params.change_policy.is_satisfied_by(local_output)
                 })
                 // Only add to optional UTxOs those marked as spendable.
-                .filter(|local_output| !params.unspendable.contains(&local_output.outpoint))
+                .filter(|local_output| {
+                    !params.unspendable.contains(&local_output.outpoint)
+                        && !params
+                            .confirmation_unspendable
+                            .contains(&local_output.outpoint)
+                })
                 // If bumping fees only add to optional UTxOs those confirmed.
                 .filter(|local_output| {
                     params.bumping_fee.is_none() || local_output.chain_position.is_confirmed()
