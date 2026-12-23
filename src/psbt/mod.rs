@@ -81,9 +81,18 @@ impl PsbtUtils for Psbt {
     }
 
     fn fee_rate(&self) -> Option<FeeRate> {
-        let fee_amount = self.fee_amount();
-        let weight = self.clone().extract_tx().ok()?.weight();
-        fee_amount.map(|fee| fee / weight)
+        // Run `fee_amount` first so `get_utxo_for` validates `non_witness_utxo` bounds;
+        // `extract_tx_with_fee_rate_limit` hits `unreachable!()` on an out-of-range vout.
+        let fee = self.fee_amount()?;
+        let weight = self
+            .clone()
+            .extract_tx_with_fee_rate_limit(FeeRate::MAX)
+            .ok()?
+            .weight();
+        let sat_per_kwu = u128::from(fee.to_sat()) * 1000 / u128::from(weight.to_wu());
+        Some(FeeRate::from_sat_per_kwu(
+            u64::try_from(sat_per_kwu).unwrap_or(u64::MAX),
+        ))
     }
 }
 
@@ -166,5 +175,34 @@ mod tests {
 
         // Must return None — vout out of bounds, no panic
         assert_eq!(psbt.get_utxo_for(0), None);
+    }
+
+    #[test]
+    fn fee_rate_returns_none_on_vout_out_of_bounds() {
+        let prev_tx = build_tx(Amount::from_sat(100_000));
+        let mut psbt = build_psbt(&prev_tx, 3);
+        psbt.inputs[0].non_witness_utxo = Some(prev_tx);
+
+        assert_eq!(psbt.fee_rate(), None);
+    }
+
+    #[test]
+    fn fee_rate_handles_high_fee_without_overflow() {
+        let mut psbt = build_psbt(&build_tx(Amount::from_sat(100_000)), 0);
+        let weight = psbt.unsigned_tx.weight().to_wu();
+
+        let fee = u64::MAX / 500;
+        psbt.inputs[0].witness_utxo = Some(TxOut {
+            value: Amount::from_sat(fee + 90_000),
+            script_pubkey: ScriptBuf::default(),
+        });
+        let expected = u64::try_from(u128::from(fee) * 1000 / u128::from(weight)).unwrap();
+        assert_eq!(psbt.fee_rate(), Some(FeeRate::from_sat_per_kwu(expected)));
+
+        psbt.inputs[0].witness_utxo = Some(TxOut {
+            value: Amount::MAX,
+            script_pubkey: ScriptBuf::default(),
+        });
+        assert_eq!(psbt.fee_rate(), Some(FeeRate::MAX));
     }
 }
