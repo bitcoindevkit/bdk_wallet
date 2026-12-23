@@ -3405,3 +3405,35 @@ fn test_create_tx_policy_lift_failure() {
         ))
     );
 }
+
+#[test]
+fn test_unspendable_preserves_earlier_confirmation_filter() {
+    let (mut wallet, txid) = get_funded_wallet_wpkh();
+    let confirmed = wallet
+        .list_unspent()
+        .find(|utxo| utxo.outpoint.txid == txid)
+        .unwrap()
+        .outpoint;
+    let _unconfirmed = receive_output(&mut wallet, Amount::from_sat(30_000), ReceiveTo::Mempool(1));
+    let spk = wallet
+        .peek_address(KeychainKind::External, 0)
+        .script_pubkey();
+
+    let mut builder = wallet.build_tx();
+    builder
+        .drain_wallet()
+        .drain_to(spk.clone())
+        .fee_rate(FeeRate::BROADCAST_MIN)
+        .unspendable(vec![confirmed])
+        .exclude_unconfirmed();
+    assert_matches!(builder.finish(), Err(CreateTxError::CoinSelection(_)));
+
+    let mut builder = wallet.build_tx();
+    builder
+        .drain_wallet()
+        .drain_to(spk)
+        .fee_rate(FeeRate::BROADCAST_MIN)
+        .exclude_unconfirmed()
+        .unspendable(vec![confirmed]);
+    assert_matches!(builder.finish(), Err(CreateTxError::CoinSelection(_)));
+}

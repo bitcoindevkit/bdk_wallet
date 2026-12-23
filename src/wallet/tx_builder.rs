@@ -253,6 +253,7 @@ pub(crate) struct TxParams {
     pub(crate) condition: Option<Condition>,
     pub(crate) utxos: Vec<WeightedUtxo>,
     pub(crate) unspendable: HashSet<OutPoint>,
+    pub(crate) confirmation_unspendable: HashSet<OutPoint>,
     pub(crate) manually_selected_only: bool,
     pub(crate) sighash: Option<psbt::PsbtSighashType>,
     pub(crate) ordering: TxOrdering,
@@ -594,6 +595,10 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
 
     /// Replace the internal list of unspendable utxos with a new list
     ///
+    /// This only replaces outpoints added via [`Self::unspendable`] or [`Self::add_unspendable`];
+    /// confirmation filters from [`Self::exclude_below_confirmations`] and
+    /// [`Self::exclude_unconfirmed`] are preserved.
+    ///
     /// It's important to note that the "must-be-spent" utxos added with [`TxBuilder::add_utxo`]
     /// have priority over these. See the docs of the two linked methods for more details.
     pub fn unspendable(&mut self, unspendable: Vec<OutPoint>) -> &mut Self {
@@ -635,7 +640,7 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
             })
             .map(|utxo| utxo.outpoint);
         for op in to_exclude {
-            self.params.unspendable.insert(op);
+            self.params.confirmation_unspendable.insert(op);
         }
         self
     }
