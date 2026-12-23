@@ -1,12 +1,12 @@
 //! User facing wallet events.
 
 use crate::Wallet;
-use crate::collections::BTreeMap;
+use crate::collections::{BTreeMap, BTreeSet};
 use crate::wallet::ChainPosition::{Confirmed, Unconfirmed};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use bitcoin::{Transaction, Txid};
-use chain::{BlockId, ChainPosition, ConfirmationBlockTime};
+use chain::{BlockId, CanonicalizationParams, ChainPosition, ConfirmationBlockTime};
 use core::fmt;
 
 /// Events representing changes to wallet transactions.
@@ -60,8 +60,9 @@ pub enum WalletEvent {
     /// This can happen after an RBF is broadcast or if a third party double spends an input of
     /// a received payment transaction before it is confirmed.
     ///
-    /// The conflicts field contains the txid and vin (in which it conflicts) of the conflicting
-    /// transactions.
+    /// The `conflicts` field contains the vin (in which it directly conflicts) and txid of the
+    /// canonical conflicting transactions. If a transaction has no canonical direct conflicts,
+    /// [`WalletEvent::TxDropped`] is emitted instead.
     TxReplaced {
         /// Transaction id.
         txid: Txid,
@@ -72,9 +73,15 @@ pub enum WalletEvent {
     },
     /// Unconfirmed transaction dropped.
     ///
-    /// The transaction was dropped from the local mempool. This is generally due to the fee rate
-    /// being too low. The transaction can still reappear in the mempool in the future resulting in
-    /// a [`WalletEvent::TxUnconfirmed`] event.
+    /// The transaction is no longer canonical and has no canonical direct conflicts. This is
+    /// generally because it was evicted from the mempool (e.g. due to a low fee rate), in which
+    /// case it can still reappear in the mempool later resulting in a
+    /// [`WalletEvent::TxUnconfirmed`] event.
+    ///
+    /// This event is also emitted for descendants of a replaced transaction (for example, a
+    /// wallet transaction spending an unconfirmed payment that is later replaced), since
+    /// [`WalletEvent::TxReplaced`] only reports direct input conflicts. In that case the
+    /// transaction can only reappear if the replaced ancestor becomes canonical again.
     TxDropped {
         /// Transaction id.
         txid: Txid,
@@ -232,9 +239,25 @@ pub(crate) fn wallet_events(
     });
 
     // find tx that are no longer canonical
+    let mut canonical_txids = None;
     wallet_txs1.iter().for_each(|(txid1, (tx1, _))| {
         if !wallet_txs2.contains_key(txid1) {
-            let conflicts = wallet.tx_graph().direct_conflicts(tx1).collect::<Vec<_>>();
+            let canonical_txids = canonical_txids.get_or_insert_with(|| {
+                wallet
+                    .tx_graph()
+                    .list_canonical_txs(
+                        wallet.local_chain(),
+                        chain_tip2,
+                        CanonicalizationParams::default(),
+                    )
+                    .map(|c_tx| c_tx.tx_node.txid)
+                    .collect::<BTreeSet<_>>()
+            });
+            let conflicts = wallet
+                .tx_graph()
+                .direct_conflicts(tx1)
+                .filter(|(_, txid)| canonical_txids.contains(txid))
+                .collect::<Vec<_>>();
             if !conflicts.is_empty() {
                 events.push(WalletEvent::TxReplaced {
                     txid: *txid1,
