@@ -559,14 +559,21 @@ impl DescriptorMeta for ExtendedDescriptor {
         }
 
         let descriptor = self.at_derivation_index(0).expect("0 is not hardened");
+        // The same redeem or witness script can be wrapped differently.
+        if utxo
+            .as_ref()
+            .is_some_and(|utxo| descriptor.script_pubkey() != utxo.script_pubkey)
+        {
+            return None;
+        }
+
         match descriptor.desc_type() {
             // TODO: add pk() here
             DescriptorType::Pkh
             | DescriptorType::Wpkh
             | DescriptorType::ShWpkh
             | DescriptorType::Tr
-                if utxo.is_some()
-                    && descriptor.script_pubkey() == utxo.as_ref().unwrap().script_pubkey =>
+                if utxo.is_some() =>
             {
                 Some(descriptor)
             }
@@ -1087,6 +1094,21 @@ mod test {
         let spent = Descriptor::<DescriptorPublicKey>::from_str("pkh(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/0/*)")
             .unwrap()
             .at_derivation_index(1)
+            .unwrap();
+        let psbt_input = psbt_input_with_key_origins(&spent);
+        let utxo = TxOut::minimal_non_dust(spent.script_pubkey());
+
+        let derived = descriptor.derive_from_psbt_input(&psbt_input, Some(utxo), &Secp256k1::new());
+        assert_eq!(derived, None);
+    }
+
+    #[test]
+    fn test_derive_from_psbt_input_fixed_descriptor_utxo_script_mismatch() {
+        let descriptor = Descriptor::<DescriptorPublicKey>::from_str("wsh(pk(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/5))").unwrap();
+        // Same witness script, but nested in P2SH.
+        let spent = Descriptor::<DescriptorPublicKey>::from_str("sh(wsh(pk(tpubD6NzVbkrYhZ4XHndKkuB8FifXm8r5FQHwrN6oZuWCz13qb93rtgKvD4PQsqC4HP4yhV3tA2fqr2RbY5mNXfM7RxXUoeABoDtsFUq2zJq6YK/5)))")
+            .unwrap()
+            .at_derivation_index(0)
             .unwrap();
         let psbt_input = psbt_input_with_key_origins(&spent);
         let utxo = TxOut::minimal_non_dust(spent.script_pubkey());
