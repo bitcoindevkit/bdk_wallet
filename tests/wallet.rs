@@ -25,6 +25,7 @@ use bitcoin::{
     Transaction, TxIn, TxOut, Txid, absolute, transaction,
 };
 use miniscript::descriptor::KeyMapWrapper;
+use miniscript::psbt::PsbtExt;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
@@ -2545,6 +2546,44 @@ fn test_taproot_sign_derive_index_from_psbt() {
         wallet_empty.finalize_psbt(&mut psbt).unwrap(),
         "Unable to finalize tx"
     );
+}
+
+#[test]
+fn test_finalize_psbt_mixed_fixed_and_ranged_keys_past_lookahead() {
+    let descriptor = "wsh(multi(1,tprv8ZgxMBicQKsPdy6LMhUtFHAgpocR8GC6QmwMSFpZs7h6Eziw3SpThFfczTDh5rW2krkqffa11UpX3XkeTTB2FvzZKWXqPY54Y6Rq4AQ5R8L/5,tprv8ZgxMBicQKsPdy6LMhUtFHAgpocR8GC6QmwMSFpZs7h6Eziw3SpThFfczTDh5rW2krkqffa11UpX3XkeTTB2FvzZKWXqPY54Y6Rq4AQ5R8L/0/*))";
+    let change_descriptor = "wsh(multi(1,tprv8ZgxMBicQKsPdy6LMhUtFHAgpocR8GC6QmwMSFpZs7h6Eziw3SpThFfczTDh5rW2krkqffa11UpX3XkeTTB2FvzZKWXqPY54Y6Rq4AQ5R8L/5,tprv8ZgxMBicQKsPdy6LMhUtFHAgpocR8GC6QmwMSFpZs7h6Eziw3SpThFfczTDh5rW2krkqffa11UpX3XkeTTB2FvzZKWXqPY54Y6Rq4AQ5R8L/1/*))";
+    let (mut wallet, _) = get_funded_wallet(descriptor, change_descriptor);
+
+    let addr = wallet
+        .reveal_addresses_to(KeychainKind::Internal, 50)
+        .last()
+        .unwrap();
+    let outpoint = receive_output_to_address(
+        &mut wallet,
+        addr.address,
+        Amount::from_sat(50_000),
+        ReceiveTo::Mempool(0),
+    );
+
+    let mut builder = wallet.build_tx();
+    builder
+        .add_utxo(outpoint)
+        .unwrap()
+        .manually_selected_only()
+        .add_recipient(ScriptBuf::new_p2a(), Amount::from_sat(25_000));
+    let mut psbt = builder.finish().unwrap();
+
+    let wallet_empty = Wallet::create(descriptor, change_descriptor)
+        .network(Network::Regtest)
+        .create_wallet_no_persist()
+        .unwrap();
+    let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet_empty, change_descriptor));
+    psbt.sign(&signer, wallet_empty.secp_ctx()).unwrap();
+
+    assert!(wallet_empty.finalize_psbt(&mut psbt).unwrap());
+    // `extract` also verifies the witness
+    psbt.extract(wallet_empty.secp_ctx())
+        .expect("witness should be valid");
 }
 
 #[test]
