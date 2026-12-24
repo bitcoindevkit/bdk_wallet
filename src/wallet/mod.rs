@@ -1335,7 +1335,12 @@ impl Wallet {
         let (required_utxos, optional_utxos) = {
             // NOTE: manual selection overrides unspendable
             let mut required: Vec<WeightedUtxo> = params.utxos.clone();
-            let optional = self.filter_utxos(&params, current_height.to_consensus_u32(), version);
+            let optional = self.filter_utxos(
+                &params,
+                current_height.to_consensus_u32(),
+                version,
+                requirements.csv.map(|_| n_sequence),
+            );
 
             // If `drain_wallet` is true, all UTxOs are required.
             if params.drain_wallet {
@@ -1853,6 +1858,7 @@ impl Wallet {
         params: &TxParams,
         current_height: u32,
         version: Version,
+        csv: Option<Sequence>,
     ) -> Vec<WeightedUtxo> {
         if params.manually_selected_only {
             vec![]
@@ -1863,6 +1869,12 @@ impl Wallet {
                 .iter()
                 .map(|wutxo| wutxo.utxo.outpoint())
                 .collect::<HashSet<OutPoint>>();
+            let min_csv_confirmations = csv.and_then(|seq| match seq.to_relative_lock_time() {
+                Some(bitcoin::relative::LockTime::Blocks(height)) => {
+                    Some(u32::from(height.value()))
+                }
+                _ => None,
+            });
 
             self.tx_graph
                 .graph()
@@ -1913,6 +1925,16 @@ impl Wallet {
                 // If bumping fees only add to optional UTxOs those confirmed.
                 .filter(|local_output| {
                     params.bumping_fee.is_none() || local_output.chain_position.is_confirmed()
+                })
+                // Exclude optional UTXOs that do not yet have enough confirmations to satisfy a
+                // block-based `older(n)` relative timelock requirement in the next block.
+                .filter(|local_output| match min_csv_confirmations {
+                    Some(min_confs) if min_confs > 0 => local_output
+                        .chain_position
+                        .confirmation_height_upper_bound()
+                        .and_then(|conf_height| current_height.checked_sub(conf_height))
+                        .is_some_and(|depth| depth.saturating_add(1) >= min_confs),
+                    _ => true,
                 })
                 .map(|utxo| WeightedUtxo {
                     satisfaction_weight: self
@@ -3980,6 +4002,7 @@ mod test {
             &params,
             wallet.latest_checkpoint().block_id().height,
             version,
+            None,
         );
         // Notice expected doesn't include the first output from two_output_tx as it should be
         // filtered out.
