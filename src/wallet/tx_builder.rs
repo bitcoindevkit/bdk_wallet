@@ -263,6 +263,7 @@ pub(crate) struct TxParams {
     pub(crate) only_witness_utxo: bool,
     pub(crate) add_global_xpubs: bool,
     pub(crate) bumping_fee: Option<PreviousFee>,
+    pub(crate) conflicting_txids: HashSet<Txid>,
     pub(crate) current_height: Option<absolute::LockTime>,
     pub(crate) allow_dust: bool,
 }
@@ -393,6 +394,11 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
     /// the "UTXOs" and the "unspendable" list, it will be spent.
     ///
     /// If a UTXO is inserted multiple times, only the final insertion will take effect.
+    ///
+    /// When called on a builder returned by
+    /// [`Wallet::build_fee_bump`](super::Wallet::build_fee_bump), returns
+    /// [`AddUtxoError::ConflictingInput`] for any UTXO created by the transaction being replaced
+    /// or one of its descendants.
     pub fn add_utxos(&mut self, outpoints: &[OutPoint]) -> Result<&mut Self, AddUtxoError> {
         // Canonicalize once, instead of once for every call to `get_utxo`.
         let unspent: HashMap<OutPoint, LocalOutput> = self
@@ -408,6 +414,9 @@ impl<'a, Cs> TxBuilder<'a, Cs> {
             .iter()
             .filter(|&&op| visited.insert(op))
             .map(|&op| -> Result<_, AddUtxoError> {
+                if self.params.conflicting_txids.contains(&op.txid) {
+                    return Err(AddUtxoError::ConflictingInput(op));
+                }
                 let output = unspent
                     .get(&op)
                     .cloned()
@@ -903,6 +912,9 @@ impl<Cs: CoinSelectionAlgorithm> TxBuilder<'_, Cs> {
 pub enum AddUtxoError {
     /// Happens when trying to spend an UTXO that is not in the internal database
     UnknownUtxo(OutPoint),
+    /// Happens when trying to spend an UTXO created by the transaction being replaced or one of
+    /// its descendants during fee bumping.
+    ConflictingInput(OutPoint),
 }
 
 impl fmt::Display for AddUtxoError {
@@ -912,6 +924,11 @@ impl fmt::Display for AddUtxoError {
                 f,
                 "UTXO not found in the internal database for txid: {} with vout: {}",
                 outpoint.txid, outpoint.vout
+            ),
+            Self::ConflictingInput(outpoint) => write!(
+                f,
+                "UTXO {} is an output of the transaction being replaced or one of its descendants",
+                outpoint
             ),
         }
     }

@@ -1464,6 +1464,11 @@ impl Wallet {
     /// *replace by fee* (RBF). If the transaction can be fee bumped then it returns a [`TxBuilder`]
     /// pre-populated with the inputs and outputs of the original transaction.
     ///
+    /// Inputs that spend outputs of the transaction being replaced or any of its descendants are
+    /// rejected by [`TxBuilder::add_utxo`](tx_builder::TxBuilder::add_utxo) and
+    /// [`TxBuilder::add_utxos`](tx_builder::TxBuilder::add_utxos) with
+    /// [`AddUtxoError::ConflictingInput`](tx_builder::AddUtxoError::ConflictingInput).
+    ///
     /// # Foreign inputs
     ///
     /// This method reconstructs foreign PSBT inputs from the wallet's transaction graph. Data
@@ -1657,6 +1662,11 @@ impl Wallet {
             }
         }
 
+        let mut conflicting_txids: HashSet<Txid> = tx_graph
+            .walk_descendants(txid, |_, txid| Some(txid))
+            .collect();
+        conflicting_txids.insert(txid);
+
         let params = TxParams {
             version: Some(tx.version),
             recipients: tx
@@ -1669,6 +1679,7 @@ impl Wallet {
                 absolute: fee,
                 rate: fee_rate,
             }),
+            conflicting_txids,
             ..Default::default()
         };
 
