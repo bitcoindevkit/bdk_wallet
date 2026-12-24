@@ -289,6 +289,13 @@ fn verification_covers_descriptor_types() {
         get_test_tr_with_taptree(),
     ] {
         let (mut wallet, _) = get_funded_wallet_single(desc);
+        insert_checkpoint(
+            &mut wallet,
+            BlockId {
+                height: 2005,
+                hash: Hash::hash(b"csv_6"),
+            },
+        );
         let tx = signed_payment(&mut wallet, &[desc]);
         let forged = forge(&wallet, &tx);
         let mut unsigned = tx.clone();

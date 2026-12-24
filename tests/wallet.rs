@@ -492,6 +492,13 @@ fn test_create_tx_custom_locktime_incompatible_with_cltv() {
 fn test_create_tx_custom_csv() {
     // desc: wsh(and_v(v:pk(cVpPVruEDdmutPzisEsYvtST1usBR3ntr8pXSyt6D2YYqXRyPcFW),older(6)))
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
+    insert_checkpoint(
+        &mut wallet,
+        BlockId {
+            height: 2041,
+            hash: Hash::hash(b"csv_42"),
+        },
+    );
     let addr = wallet.next_unused_address(KeychainKind::External);
     let mut builder = wallet.build_tx();
     builder
@@ -505,6 +512,13 @@ fn test_create_tx_custom_csv() {
 #[test]
 fn test_create_tx_no_rbf_csv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
+    insert_checkpoint(
+        &mut wallet,
+        BlockId {
+            height: 2005,
+            hash: Hash::hash(b"csv_6"),
+        },
+    );
     let addr = wallet.next_unused_address(KeychainKind::External);
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
@@ -529,6 +543,13 @@ fn test_create_tx_incompatible_csv() {
 #[test]
 fn test_create_tx_with_default_rbf_csv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_single_sig_csv());
+    insert_checkpoint(
+        &mut wallet,
+        BlockId {
+            height: 2005,
+            hash: Hash::hash(b"csv_6"),
+        },
+    );
     let addr = wallet.next_unused_address(KeychainKind::External);
     let mut builder = wallet.build_tx();
     builder.add_recipient(addr.script_pubkey(), Amount::from_sat(25_000));
@@ -1266,6 +1287,13 @@ fn test_create_tx_condition_no_csv() {
 #[test]
 fn test_create_tx_condition_use_csv() {
     let (mut wallet, _) = get_funded_wallet_single(get_test_a_or_b_plus_csv());
+    insert_checkpoint(
+        &mut wallet,
+        BlockId {
+            height: 2143,
+            hash: Hash::hash(b"csv_144"),
+        },
+    );
 
     // Spend through and(pk(B),older(144)).
     let condition = Condition {
@@ -1933,6 +1961,13 @@ fn test_try_finalize_psbt_uses_psbt_timelocks() {
     {
         let descriptor = get_test_single_sig_csv();
         let (mut wallet, _) = get_funded_wallet_single(descriptor);
+        insert_checkpoint(
+            &mut wallet,
+            BlockId {
+                height: 2005,
+                hash: Hash::hash(b"csv_6"),
+            },
+        );
         let signer = KeyMapWrapper::from(keymap_from_descriptor(&wallet, descriptor));
         let addr = wallet.next_unused_address(KeychainKind::External);
         let mut builder = wallet.build_tx();
@@ -3404,4 +3439,110 @@ fn test_create_tx_policy_lift_failure() {
             KeychainKind::External
         ))
     );
+}
+
+#[test]
+fn test_create_tx_older_excludes_young_coins() {
+    let mut wallet = Wallet::create_single(get_test_single_sig_csv())
+        .network(Network::Regtest)
+        .create_wallet_no_persist()
+        .unwrap();
+
+    let mut add_coin = |height: u32, sats: u64| {
+        let block_id = BlockId {
+            height,
+            hash: Hash::hash(&height.to_le_bytes()),
+        };
+        insert_checkpoint(&mut wallet, block_id);
+        let anchor = ConfirmationBlockTime {
+            block_id,
+            confirmation_time: 1,
+        };
+        receive_output(
+            &mut wallet,
+            Amount::from_sat(sats),
+            ReceiveTo::Block(anchor),
+        )
+    };
+
+    // Coin with 20 confirmations at tip 119, and coin with 1 confirmation at tip 119.
+    let old_outpoint = add_coin(100, 60_000);
+    let _young_outpoint = add_coin(119, 60_001);
+    let recipient = wallet.next_unused_address(KeychainKind::External);
+
+    for _ in 0..200 {
+        let mut builder = wallet.build_tx();
+        builder.add_recipient(recipient.script_pubkey(), Amount::from_sat(30_000));
+        let tx = builder.finish().unwrap().unsigned_tx;
+        assert_eq!(tx.input.len(), 1);
+        assert_eq!(tx.input[0].previous_output, old_outpoint);
+        assert_eq!(
+            tx.input[0].sequence.to_relative_lock_time(),
+            Some(bitcoin::relative::LockTime::from_height(6))
+        );
+    }
+}
+
+#[test]
+fn test_create_tx_older_confirmation_boundary_and_unconfirmed() {
+    let mut wallet = Wallet::create_single(get_test_single_sig_csv())
+        .network(Network::Regtest)
+        .create_wallet_no_persist()
+        .unwrap();
+
+    // Unconfirmed coin must be excluded when `older(6)` is required.
+    let unconf_op = receive_output(&mut wallet, Amount::from_sat(50_000), ReceiveTo::Mempool(1));
+    let recipient = wallet.next_unused_address(KeychainKind::External);
+    let mut builder = wallet.build_tx();
+    builder.add_recipient(recipient.script_pubkey(), Amount::from_sat(20_000));
+    assert_matches!(builder.finish(), Err(CreateTxError::CoinSelection(_)));
+
+    // Explicit manual `add_utxo` remains allowed for pre-signing future BIP-68 transactions.
+    let mut manual_builder = wallet.build_tx();
+    manual_builder
+        .add_utxo(unconf_op)
+        .unwrap()
+        .manually_selected_only()
+        .add_recipient(recipient.script_pubkey(), Amount::from_sat(20_000));
+    assert!(manual_builder.finish().is_ok());
+
+    // Confirm a coin at height 100 and advance tip to 104 (5 confirmations -> too young for older(6)).
+    let b100 = BlockId {
+        height: 100,
+        hash: Hash::hash(&100u32.to_le_bytes()),
+    };
+    insert_checkpoint(&mut wallet, b100);
+    let anchor = ConfirmationBlockTime {
+        block_id: b100,
+        confirmation_time: 1,
+    };
+    let coin_op = receive_output(
+        &mut wallet,
+        Amount::from_sat(60_000),
+        ReceiveTo::Block(anchor),
+    );
+    insert_checkpoint(
+        &mut wallet,
+        BlockId {
+            height: 104,
+            hash: Hash::hash(&104u32.to_le_bytes()),
+        },
+    );
+    let mut builder_5 = wallet.build_tx();
+    builder_5.add_recipient(recipient.script_pubkey(), Amount::from_sat(20_000));
+    assert_matches!(builder_5.finish(), Err(CreateTxError::CoinSelection(_)));
+
+    // Advance tip to 105 (6 confirmations -> BIP-68 valid at next block 106).
+    insert_checkpoint(
+        &mut wallet,
+        BlockId {
+            height: 105,
+            hash: Hash::hash(&105u32.to_le_bytes()),
+        },
+    );
+    let mut builder_6 = wallet.build_tx();
+    builder_6.add_recipient(recipient.script_pubkey(), Amount::from_sat(20_000));
+    let tx = builder_6.finish().unwrap().unsigned_tx;
+    assert_eq!(tx.input.len(), 1);
+    assert_eq!(tx.input[0].previous_output, coin_op);
 }
