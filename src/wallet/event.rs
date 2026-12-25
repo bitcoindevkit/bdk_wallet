@@ -93,8 +93,10 @@ pub enum WalletEvent {
     /// coinjoin): taproot signatures commit to all the prevouts, so it can't be verified. It is
     /// accepted once confirmed, or once applied again with the missing prevouts. Electrum users
     /// avoid this by syncing with `fetch_prev_txouts = true`; see
-    /// [`Wallet::apply_update`](crate::Wallet::apply_update) for other chain sources. Use
-    /// `reason` to tell the two cases apart.
+    /// [`Wallet::apply_update`](crate::Wallet::apply_update) for other chain sources.
+    ///
+    /// The unconfirmed descendants of a rejected transaction are rejected too, because they can't
+    /// be valid without it. Use `reason` to tell these cases apart.
     ///
     /// Rejections are not persisted: a chain source that keeps returning the transaction causes
     /// it to be rejected, and reported, on every sync.
@@ -110,7 +112,7 @@ pub enum WalletEvent {
 
 /// Why an unconfirmed transaction was rejected, see [`WalletEvent::TxRejected`].
 ///
-/// Only the first wallet-owned input that failed verification is reported.
+/// Only the first offending input is reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TxRejectedReason {
@@ -133,6 +135,15 @@ pub enum TxRejectedReason {
         /// Index of the input that could not be verified.
         input_index: usize,
     },
+    /// An input spends an output of a transaction that was rejected, or that descends from a
+    /// rejected transaction.
+    ///
+    /// The transaction is accepted when it is applied again after the wallet accepts the rejected
+    /// transaction, or once it is confirmed.
+    RejectedParent {
+        /// Index of the input that spends the output.
+        input_index: usize,
+    },
 }
 
 impl fmt::Display for TxRejectedReason {
@@ -146,6 +157,12 @@ impl fmt::Display for TxRejectedReason {
                 f,
                 "input {input_index} spends a wallet taproot output and can't be verified without the missing prevouts"
             ),
+            Self::RejectedParent { input_index } => {
+                write!(
+                    f,
+                    "input {input_index} spends an output of a rejected transaction"
+                )
+            }
         }
     }
 }

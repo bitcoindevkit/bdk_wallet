@@ -137,7 +137,7 @@ pub struct Wallet {
     secp: SecpCtx,
     locked_outpoints: HashSet<OutPoint>,
     /// Transactions rejected by `apply_*` calls because they spend wallet-owned outputs without
-    /// valid signatures.
+    /// valid signatures, or because they descend from such a transaction.
     ///
     /// This is `Some` only while [`Wallet::events_helper`] runs: it collects every rejection made
     /// by its closure (even across several `apply_*` calls) and turns them into
@@ -145,6 +145,12 @@ pub struct Wallet {
     /// accumulates for callers that don't use the events API. Nested `events_helper` calls are not
     /// supported: the innermost call takes the collector, and resets it to `None`.
     rejected_txs: Option<Vec<(Arc<Transaction>, TxRejectedReason)>>,
+    /// Rejected transactions that are missing from the graph, along with their known descendants.
+    ///
+    /// Later `apply_*` calls use them to reject the descendants of a transaction rejected earlier.
+    /// They are not persisted: a reloaded wallet learns about them again when the chain source
+    /// returns the rejected transaction.
+    unapplied_txs: HashMap<Txid, (Arc<Transaction>, TxRejectedReason)>,
 }
 
 /// An update to [`Wallet`].
@@ -391,6 +397,7 @@ impl Wallet {
             secp,
             locked_outpoints,
             rejected_txs: None,
+            unapplied_txs: HashMap::new(),
         })
     }
 
@@ -567,6 +574,7 @@ impl Wallet {
             secp,
             locked_outpoints,
             rejected_txs: None,
+            unapplied_txs: HashMap::new(),
         }))
     }
 
@@ -2124,6 +2132,12 @@ impl Wallet {
     /// verified and is dropped as well. It will be accepted once confirmed, or once applied again
     /// together with the missing prevouts.
     ///
+    /// Unconfirmed transactions that descend from a dropped transaction are dropped too, in this
+    /// update and in later ones, until the wallet accepts the dropped transaction. Otherwise the
+    /// balance would count both the coins that the dropped transaction spends and the outputs that
+    /// depend on it. Descendants that the wallet already holds are evicted. Dropped and evicted
+    /// descendants are accepted when the chain source returns them again after that.
+    ///
     /// Whether the prevouts are provided depends on the chain source:
     ///
     /// - **Electrum** (`bdk_electrum`): pass `fetch_prev_txouts = true` to
@@ -2255,19 +2269,30 @@ impl Wallet {
         Ok(())
     }
 
+    /// Whether `anchor` is in the wallet's best chain.
+    fn is_in_chain(&self, anchor: &ConfirmationBlockTime) -> bool {
+        self.chain
+            .get(anchor.block_id.height)
+            .is_some_and(|cp| cp.hash() == anchor.block_id.hash)
+    }
+
+    /// Whether the graph has an anchor of `txid` in the wallet's best chain.
+    fn is_confirmed(&self, txid: &Txid) -> bool {
+        self.tx_graph
+            .graph()
+            .all_anchors()
+            .get(txid)
+            .is_some_and(|anchors| anchors.iter().any(|anchor| self.is_in_chain(anchor)))
+    }
+
     /// Removes from `tx_update` the unconfirmed transactions that spend wallet-owned outputs
-    /// without valid signatures, and the evictions of transactions conflicting with them.
+    /// without valid signatures, their unconfirmed descendants, and the evictions of transactions
+    /// conflicting with them.
     ///
     /// Rejected transactions are recorded with [`Self::record_rejected`]. Must be called after the
     /// chain update and keychain reveals of the same update were applied.
     fn reject_unverified_txs(&mut self, tx_update: &mut TxUpdate<ConfirmationBlockTime>) {
         let graph = self.tx_graph.graph();
-        let chain = &self.chain;
-        let in_chain = |anchor: &ConfirmationBlockTime| {
-            chain
-                .get(anchor.block_id.height)
-                .is_some_and(|cp| cp.hash() == anchor.block_id.hash)
-        };
         // Transactions confirmed in the wallet's best chain are not verified. This is NOT a
         // security guarantee: BDK doesn't validate proof of work, so a malicious chain source can
         // forge a block confirming a forged transaction, then reorg it away later, leaving the
@@ -2278,16 +2303,11 @@ impl Wallet {
         let confirmed_by_update: HashSet<Txid> = tx_update
             .anchors
             .iter()
-            .filter(|(anchor, _)| in_chain(anchor))
+            .filter(|(anchor, _)| self.is_in_chain(anchor))
             .map(|(_, txid)| *txid)
             .collect();
-        let is_confirmed = |txid: &Txid| {
-            confirmed_by_update.contains(txid)
-                || graph
-                    .all_anchors()
-                    .get(txid)
-                    .is_some_and(|anchors| anchors.iter().any(in_chain))
-        };
+        let is_confirmed =
+            |txid: &Txid| confirmed_by_update.contains(txid) || self.is_confirmed(txid);
 
         let update_txs: HashMap<Txid, Arc<Transaction>> = tx_update
             .txs
@@ -2307,7 +2327,7 @@ impl Wallet {
         // different (e.g. missing or invalid) witnesses. Only the update's copy is verified: if it
         // is valid it must be applied, so that the graph merges in its witnesses. Rejecting by
         // txid because of the graph's copy would drop it too.
-        let candidates = update_txs
+        let candidates: HashMap<Txid, Arc<Transaction>> = update_txs
             .iter()
             .map(|(txid, tx)| (*txid, tx.clone()))
             .chain(
@@ -2316,19 +2336,25 @@ impl Wallet {
                     .iter()
                     .filter(|(txid, _)| !update_txs.contains_key(txid))
                     .filter_map(|(txid, _)| graph.get_tx(*txid).map(|tx| (*txid, tx))),
-            );
-        let rejected: HashMap<Txid, (Arc<Transaction>, TxRejectedReason)> = candidates
+            )
+            .collect();
+        let mut rejected: HashMap<Txid, (Arc<Transaction>, TxRejectedReason)> = candidates
+            .iter()
             .filter(|(txid, _)| !is_confirmed(txid))
             .filter_map(|(txid, tx)| {
-                let reason = self.verify_owned_inputs(&tx, fallback_prevout).err()?;
-                Some((txid, (tx, reason)))
+                let reason = self.verify_owned_inputs(tx, fallback_prevout).err()?;
+                Some((*txid, (tx.clone(), reason)))
             })
             .collect();
+        let descendant_evictions =
+            self.reject_descendants(&candidates, &confirmed_by_update, &mut rejected);
         if rejected.is_empty() {
+            tx_update.evicted_ats.extend(descendant_evictions);
             return;
         }
 
-        // Don't let a forged transaction evict the transactions it conflicts with.
+        // Don't let a rejected transaction evict the transactions it conflicts with.
+        let graph = self.tx_graph.graph();
         let spent_by_rejected: HashSet<OutPoint> = rejected
             .values()
             .flat_map(|(tx, _)| tx.input.iter().map(|txin| txin.previous_output))
@@ -2347,6 +2373,7 @@ impl Wallet {
         let evicted_ats = core::mem::take(&mut tx_update.evicted_ats)
             .into_iter()
             .filter(|(txid, _)| !conflicts_with_rejected(txid))
+            .chain(descendant_evictions)
             .collect();
 
         tx_update.evicted_ats = evicted_ats;
@@ -2362,7 +2389,88 @@ impl Wallet {
         self.record_rejected(rejected.into_values());
     }
 
-    /// Records transactions rejected by signature verification, if [`Wallet::events_helper`] is
+    /// Rejects the unconfirmed descendants of the transactions that the wallet refused to apply.
+    ///
+    /// The graph doesn't have the rejected transaction, so it can't tell that a descendant
+    /// conflicts with the coins that transaction spends: to the graph it's a payment with a foreign
+    /// input. If the graph does have it, conflicts are resolved as usual and descendants are left
+    /// alone.
+    ///
+    /// `txs` are the transactions being applied, `confirmed` the ones that are being confirmed, and
+    /// `rejected` the ones that failed verification. The relevant descendants in `txs` are added to
+    /// `rejected`. Returns the evictions of the descendants that are already in the graph.
+    fn reject_descendants(
+        &mut self,
+        txs: &HashMap<Txid, Arc<Transaction>>,
+        confirmed: &HashSet<Txid>,
+        rejected: &mut HashMap<Txid, (Arc<Transaction>, TxRejectedReason)>,
+    ) -> Vec<(Txid, u64)> {
+        let graph = self.tx_graph.graph();
+        let mut unapplied = mem::take(&mut self.unapplied_txs);
+        unapplied.retain(|txid, _| !txs.contains_key(txid));
+        unapplied.extend(rejected.iter().map(|(txid, tx)| (*txid, tx.clone())));
+        unapplied.retain(|txid, _| graph.get_tx(*txid).is_none());
+
+        // Known descendants only matter as long as they descend from one of these.
+        let roots: HashSet<Txid> = unapplied
+            .iter()
+            .filter(|(_, (_, reason))| !matches!(reason, TxRejectedReason::RejectedParent { .. }))
+            .map(|(txid, _)| *txid)
+            .collect();
+        if roots.is_empty() {
+            return Vec::new();
+        }
+
+        let mut unconfirmed = TxGraph::<ConfirmationBlockTime>::default();
+        for (txid, tx) in graph
+            .full_txs()
+            .map(|node| (node.txid, node.tx))
+            .chain(unapplied.iter().map(|(txid, (tx, _))| (*txid, tx.clone())))
+            .chain(txs.iter().map(|(txid, tx)| (*txid, tx.clone())))
+        {
+            if !confirmed.contains(&txid) && !self.is_confirmed(&txid) {
+                let _ = unconfirmed.insert_tx(tx);
+            }
+        }
+        let descendants: HashSet<Txid> = roots
+            .iter()
+            .flat_map(|root| unconfirmed.walk_descendants(*root, |_, txid| Some(txid)))
+            .collect();
+
+        unapplied.retain(|txid, _| roots.contains(txid));
+        let mut evictions = Vec::new();
+        for txid in &descendants {
+            let tx = unconfirmed.get_tx(*txid).expect("must be in graph");
+            let input_index = tx
+                .input
+                .iter()
+                .map(|txin| txin.previous_output.txid)
+                .position(|parent| roots.contains(&parent) || descendants.contains(&parent))
+                .expect("must spend from a rejected tx");
+            let reason = TxRejectedReason::RejectedParent { input_index };
+
+            // The outputs of rejected transactions are not indexed, so look them up separately.
+            let is_relevant = self.tx_graph.index.is_tx_relevant(&tx)
+                || tx
+                    .input
+                    .iter()
+                    .filter_map(|txin| unconfirmed.get_txout(txin.previous_output))
+                    .any(|txout| self.is_mine(txout.script_pubkey.clone()));
+            if is_relevant && txs.contains_key(txid) {
+                rejected.entry(*txid).or_insert((tx.clone(), reason));
+            }
+            // Evicting a transaction at the time it was last seen is enough to make it
+            // non-canonical, and lets any later sighting bring it back.
+            if let Some(node) = graph.get_tx_node(*txid) {
+                evictions.push((*txid, node.last_seen.unwrap_or_default()));
+            }
+            unapplied.entry(*txid).or_insert((tx, reason));
+        }
+        self.unapplied_txs = unapplied;
+        evictions
+    }
+
+    /// Records transactions rejected by an `apply_*` call, if [`Wallet::events_helper`] is
     /// collecting them.
     fn record_rejected(
         &mut self,
@@ -2644,8 +2752,8 @@ impl Wallet {
     /// later `last_seen` is prioritized.
     ///
     /// Transactions that spend wallet-owned outputs without valid signatures (or other
-    /// satisfactions) for those inputs are dropped. See the "Signature verification" section of
-    /// [`Wallet::apply_update`].
+    /// satisfactions) for those inputs are dropped, along with their unconfirmed descendants. See
+    /// the "Signature verification" section of [`Wallet::apply_update`].
     ///
     /// Prevouts are looked up in the wallet's transaction graph and in `unconfirmed_txs`. A
     /// transaction spending a wallet-owned taproot output alongside foreign inputs can only be
@@ -2673,16 +2781,29 @@ impl Wallet {
                 .and_then(|tx| tx.output.get(op.vout as usize).cloned())
         };
         let mut accepted = Vec::with_capacity(unconfirmed_txs.len());
-        let mut rejected = Vec::new();
+        let mut rejected = HashMap::new();
         for (tx, seen_at) in unconfirmed_txs {
             match self.verify_owned_inputs(&tx, fallback_prevout) {
                 Ok(()) => accepted.push((tx, seen_at)),
-                Err(reason) => rejected.push((tx, reason)),
+                Err(reason) => {
+                    rejected.insert(tx.compute_txid(), (tx, reason));
+                }
             }
         }
-        self.record_rejected(rejected);
+        let descendant_evictions = self.reject_descendants(&batch, &HashSet::new(), &mut rejected);
+        accepted.retain(|(tx, _)| {
+            !matches!(
+                rejected.get(&tx.compute_txid()),
+                Some((_, TxRejectedReason::RejectedParent { .. }))
+            )
+        });
+        self.record_rejected(rejected.into_values());
 
-        let indexed_graph_changeset = self.tx_graph.batch_insert_relevant_unconfirmed(accepted);
+        let mut indexed_graph_changeset = self.tx_graph.batch_insert_relevant_unconfirmed(accepted);
+        indexed_graph_changeset.merge(
+            self.tx_graph
+                .batch_insert_relevant_evicted_at(descendant_evictions),
+        );
         self.stage.merge(indexed_graph_changeset.into());
     }
 
@@ -2800,7 +2921,7 @@ impl Wallet {
     /// - [`WalletEvent::TxReplaced`]: An unconfirmed transaction was replaced (e.g., via RBF)
     /// - [`WalletEvent::TxDropped`]: An unconfirmed transaction was dropped from the mempool
     /// - [`WalletEvent::TxRejected`]: An unconfirmed transaction was not applied because its
-    ///   signatures could not be verified
+    ///   signatures could not be verified, or because it descends from such a transaction
     ///
     /// [`WalletEvent::TxRejected`] events are not derived from the snapshots: they report the
     /// transactions that the operation refused to apply, so they never show up in the "after"
