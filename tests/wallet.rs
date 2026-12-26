@@ -6,14 +6,15 @@ use bdk_chain::{BlockId, CanonicalizationParams, ConfirmationBlockTime};
 use bdk_wallet::KeychainKind;
 use bdk_wallet::coin_selection;
 use bdk_wallet::coin_selection::InsufficientFunds;
-use bdk_wallet::descriptor::{Condition, DescriptorError, calc_checksum};
+use bdk_wallet::descriptor::{Condition, DescriptorError, ExtendedDescriptor, calc_checksum};
 use bdk_wallet::error::CreateTxError;
 use bdk_wallet::psbt::PsbtUtils;
 use bdk_wallet::test_utils::*;
 use bdk_wallet::{
-    AddressInfo, Balance, FinalizeInputOutcome, IndexOutOfBoundsError, PersistedWallet, Update,
-    Wallet, WalletTx,
+    AddressInfo, Balance, FinalizeInputOutcome, IndexOutOfBoundsError, LoadError, PersistedWallet,
+    Update, Wallet, WalletTx,
 };
+use bitcoin::bip32::{self, Xpub};
 use bitcoin::constants::COINBASE_MATURITY;
 use bitcoin::hashes::Hash;
 use bitcoin::psbt::SignError;
@@ -3403,5 +3404,71 @@ fn test_create_tx_policy_lift_failure() {
         Err(CreateTxError::SpendingPolicyRequired(
             KeychainKind::External
         ))
+    );
+}
+
+/// An account level (depth 3) tpub.
+const ACCOUNT_TPUB: &str = "tpubDC2Qwo2TFsaNC4ju8nrUJ9mqVT3eSgdmy1yPqhgkjwmke3PRXutNGRYAUo6RCHTcVQaDR3ohNU9we59brGHuEKPvH1ags2nevW5opEE9Z5Q";
+
+/// [`ACCOUNT_TPUB`] with its depth changed to `depth`.
+fn tpub_at_depth(depth: u8) -> Xpub {
+    let mut xpub = Xpub::from_str(ACCOUNT_TPUB).unwrap();
+    xpub.depth = depth;
+    xpub
+}
+
+#[test]
+fn test_create_wallet_up_to_bip32_max_depth() {
+    for descriptor in [
+        format!("wpkh({}/*)", tpub_at_depth(254)),
+        // no wildcard, so the key itself is the one derived
+        format!("wpkh({})", tpub_at_depth(255)),
+    ] {
+        let mut wallet = Wallet::create_single(descriptor)
+            .network(Network::Testnet)
+            .create_wallet_no_persist()
+            .unwrap();
+        wallet.reveal_next_address(KeychainKind::External);
+    }
+}
+
+#[test]
+fn test_create_wallet_past_bip32_max_depth() {
+    for descriptor in [
+        format!("wpkh({ACCOUNT_TPUB}{}/*)", "/0".repeat(252)),
+        format!("wpkh({}/*)", tpub_at_depth(255)),
+        format!("wpkh({}/0)", tpub_at_depth(255)),
+        // only one of the keys is too deep
+        format!("wsh(multi(1,{ACCOUNT_TPUB}/*,{}/0/*))", tpub_at_depth(254)),
+    ] {
+        let result = Wallet::create_single(descriptor.clone())
+            .network(Network::Testnet)
+            .create_wallet_no_persist();
+
+        assert_matches!(
+            result,
+            Err(DescriptorError::Bip32(bip32::Error::MaximumDepthExceeded)),
+            "{descriptor}"
+        );
+    }
+}
+
+#[test]
+fn test_load_wallet_past_bip32_max_depth() {
+    let mut wallet = Wallet::create_single(format!("wpkh({ACCOUNT_TPUB}/*)"))
+        .network(Network::Testnet)
+        .create_wallet_no_persist()
+        .unwrap();
+    let mut changeset = wallet.take_staged().unwrap();
+    let too_deep = format!("wpkh({}/*)", tpub_at_depth(255));
+    changeset.descriptor = Some(ExtendedDescriptor::from_str(&too_deep).unwrap());
+
+    let result = Wallet::load().load_wallet_no_persist(changeset);
+
+    assert_matches!(
+        result,
+        Err(LoadError::Descriptor(DescriptorError::Bip32(
+            bip32::Error::MaximumDepthExceeded
+        )))
     );
 }
