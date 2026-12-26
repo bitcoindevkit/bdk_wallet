@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 
 use bdk_chain::keychain_txout::DEFAULT_LOOKAHEAD;
 use bitcoin::{BlockHash, Network, NetworkKind};
+use miniscript::{DescriptorPublicKey, ForEachKey};
 
 use crate::{
     AsyncWalletPersister, CreateWithPersistError, KeychainKind, LoadWithPersistError, Wallet,
@@ -23,6 +24,18 @@ where
         let (desc, _) = two_path_descriptor.into_wallet_descriptor(secp, network)?;
 
         if !desc.is_multipath() {
+            return Err(DescriptorError::MultiPath);
+        }
+
+        // Check every multipath key has exactly two paths before expanding, because
+        // `into_single_descriptors()` clones the full descriptor once per path.
+        if desc.for_any_key(|key| {
+            matches!(
+                key,
+                DescriptorPublicKey::MultiXPub(xpub)
+                    if xpub.derivation_paths.paths().len() != 2
+            )
+        }) {
             return Err(DescriptorError::MultiPath);
         }
 
@@ -313,6 +326,61 @@ impl LoadParams {
     /// Load [`Wallet`] without persistence.
     pub fn load_wallet_no_persist(self, changeset: ChangeSet) -> Result<Option<Wallet>, LoadError> {
         Wallet::load_with_params(changeset, self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{
+        format,
+        string::{String, ToString},
+        vec::Vec,
+    };
+
+    use super::*;
+
+    const TPUB: &str = "tpubDDnGNapGEY6AZAdQbfRJgMg9fvz8pUBrLwvyvUqEgcUfgzM6zc2eVK4vY9x9L5FJWdX8WumXuLEDV5zDZnTfbn87vLe9XceCFwTu9so9Kks";
+
+    fn multipath_desc(n: u32) -> String {
+        let paths: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+        format!("wpkh({TPUB}/<{}>/*)", paths.join(";"))
+    }
+
+    #[test]
+    fn two_path_descriptor_rejects_non_two_path_before_expanding() {
+        let secp = SecpCtx::new();
+
+        // Valid 2-path descriptor succeeds for both indices.
+        assert!(
+            make_two_path_descriptor_to_extract(multipath_desc(2), 0)(&secp, NetworkKind::Test)
+                .is_ok()
+        );
+        assert!(
+            make_two_path_descriptor_to_extract(multipath_desc(2), 1)(&secp, NetworkKind::Test)
+                .is_ok()
+        );
+
+        // Single-path, 3-path, and 4000-path descriptors return DescriptorError::MultiPath.
+        let single = format!("wpkh({TPUB}/0/*)");
+        assert!(matches!(
+            make_two_path_descriptor_to_extract(single, 0)(&secp, NetworkKind::Test),
+            Err(DescriptorError::MultiPath)
+        ));
+        assert!(matches!(
+            make_two_path_descriptor_to_extract(multipath_desc(3), 0)(&secp, NetworkKind::Test),
+            Err(DescriptorError::MultiPath)
+        ));
+        assert!(matches!(
+            make_two_path_descriptor_to_extract(multipath_desc(4000), 0)(&secp, NetworkKind::Test),
+            Err(DescriptorError::MultiPath)
+        ));
+
+        // Mixed multipath lengths (2 and 3) are rejected before expanding.
+        let mixed = format!("wsh(multi(2,{TPUB}/<0;1>/*,{TPUB}/<0;1;2>/*))");
+        assert!(matches!(
+            make_two_path_descriptor_to_extract(mixed, 0)(&secp, NetworkKind::Test),
+            Err(DescriptorError::MultiPath)
+        ));
     }
 }
 
