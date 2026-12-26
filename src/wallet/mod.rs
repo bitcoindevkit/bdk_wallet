@@ -1303,6 +1303,15 @@ impl Wallet {
             output: vec![],
         };
 
+        if let Some(conflicting) = params
+            .utxos
+            .iter()
+            .map(|utxo| utxo.utxo.outpoint())
+            .find(|outpoint| params.conflicting_txids.contains(&outpoint.txid))
+        {
+            return Err(CreateTxError::ConflictingInput(conflicting));
+        }
+
         if params.manually_selected_only && params.utxos.is_empty() {
             return Err(CreateTxError::NoUtxosSelected);
         }
@@ -1463,6 +1472,13 @@ impl Wallet {
     /// Returns an error if the transaction is already confirmed or doesn't explicitly signal
     /// *replace by fee* (RBF). If the transaction can be fee bumped then it returns a [`TxBuilder`]
     /// pre-populated with the inputs and outputs of the original transaction.
+    ///
+    /// Inputs that spend outputs of the transaction being replaced or any of its descendants are
+    /// rejected when calling [`TxBuilder::finish`](tx_builder::TxBuilder::finish) with
+    /// [`CreateTxError::ConflictingInput`], whether they were added with
+    /// [`TxBuilder::add_utxo`](tx_builder::TxBuilder::add_utxo),
+    /// [`TxBuilder::add_utxos`](tx_builder::TxBuilder::add_utxos) or
+    /// [`TxBuilder::add_foreign_utxo`](tx_builder::TxBuilder::add_foreign_utxo).
     ///
     /// # Foreign inputs
     ///
@@ -1657,6 +1673,11 @@ impl Wallet {
             }
         }
 
+        let mut conflicting_txids: HashSet<Txid> = tx_graph
+            .walk_descendants(txid, |_, txid| Some(txid))
+            .collect();
+        conflicting_txids.insert(txid);
+
         let params = TxParams {
             version: Some(tx.version),
             recipients: tx
@@ -1669,6 +1690,7 @@ impl Wallet {
                 absolute: fee,
                 rate: fee_rate,
             }),
+            conflicting_txids,
             ..Default::default()
         };
 

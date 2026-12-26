@@ -263,6 +263,7 @@ pub(crate) struct TxParams {
     pub(crate) only_witness_utxo: bool,
     pub(crate) add_global_xpubs: bool,
     pub(crate) bumping_fee: Option<PreviousFee>,
+    pub(crate) conflicting_txids: HashSet<Txid>,
     pub(crate) current_height: Option<absolute::LockTime>,
     pub(crate) allow_dust: bool,
 }

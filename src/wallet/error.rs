@@ -224,6 +224,9 @@ pub enum CreateTxError {
     MissingNonWitnessUtxo(OutPoint),
     /// Miniscript PSBT error
     MiniscriptPsbt(MiniscriptPsbtError),
+    /// A manually-selected input spends an output of the transaction being replaced or one of its
+    /// descendants during fee bumping.
+    ConflictingInput(OutPoint),
 }
 
 impl fmt::Display for CreateTxError {
@@ -298,6 +301,12 @@ impl fmt::Display for CreateTxError {
             }
             CreateTxError::MiniscriptPsbt(err) => {
                 write!(f, "Miniscript PSBT error: {err}")
+            }
+            CreateTxError::ConflictingInput(outpoint) => {
+                write!(
+                    f,
+                    "UTXO {outpoint} is an output of the transaction being replaced or one of its descendants"
+                )
             }
         }
     }
