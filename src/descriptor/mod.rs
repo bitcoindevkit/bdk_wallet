@@ -324,6 +324,28 @@ pub(crate) fn check_wallet_descriptor(
         return Err(DescriptorError::HardenedDerivationXpub);
     }
 
+    // Ensure no key is derived past the maximum BIP32 depth, deriving it would panic.
+    let descriptor_exceeds_max_depth = descriptor.for_any_key(|k| {
+        if let DescriptorPublicKey::XPub(DescriptorXKey {
+            xkey,
+            derivation_path,
+            wildcard,
+            ..
+        }) = k
+        {
+            let wildcard_steps = usize::from(*wildcard != Wildcard::None);
+            let depth = usize::from(xkey.depth) + derivation_path.len() + wildcard_steps;
+            return depth > usize::from(u8::MAX);
+        }
+
+        false
+    });
+    if descriptor_exceeds_max_depth {
+        return Err(DescriptorError::Bip32(
+            bitcoin::bip32::Error::MaximumDepthExceeded,
+        ));
+    }
+
     if descriptor.is_multipath() {
         return Err(DescriptorError::Miniscript(
             miniscript::Error::BadDescriptor(
