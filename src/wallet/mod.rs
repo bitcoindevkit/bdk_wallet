@@ -1303,6 +1303,15 @@ impl Wallet {
             output: vec![],
         };
 
+        if let Some(conflicting) = params
+            .utxos
+            .iter()
+            .map(|utxo| utxo.utxo.outpoint())
+            .find(|outpoint| params.conflicting_txids.contains(&outpoint.txid))
+        {
+            return Err(CreateTxError::ConflictingInput(conflicting));
+        }
+
         if params.manually_selected_only && params.utxos.is_empty() {
             return Err(CreateTxError::NoUtxosSelected);
         }
@@ -1465,9 +1474,11 @@ impl Wallet {
     /// pre-populated with the inputs and outputs of the original transaction.
     ///
     /// Inputs that spend outputs of the transaction being replaced or any of its descendants are
-    /// rejected by [`TxBuilder::add_utxo`](tx_builder::TxBuilder::add_utxo) and
-    /// [`TxBuilder::add_utxos`](tx_builder::TxBuilder::add_utxos) with
-    /// [`AddUtxoError::ConflictingInput`](tx_builder::AddUtxoError::ConflictingInput).
+    /// rejected when calling [`TxBuilder::finish`](tx_builder::TxBuilder::finish) with
+    /// [`CreateTxError::ConflictingInput`], whether they were added with
+    /// [`TxBuilder::add_utxo`](tx_builder::TxBuilder::add_utxo),
+    /// [`TxBuilder::add_utxos`](tx_builder::TxBuilder::add_utxos) or
+    /// [`TxBuilder::add_foreign_utxo`](tx_builder::TxBuilder::add_foreign_utxo).
     ///
     /// # Foreign inputs
     ///
