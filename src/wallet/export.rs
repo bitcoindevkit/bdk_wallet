@@ -493,7 +493,9 @@ impl CaravanExport {
     /// This function returns an error if it determines that the `wallet`'s descriptor(s) are not
     /// supported by Caravan or if the descriptor is not a multisig descriptor.
     ///
-    /// Caravan supports P2SH, P2WSH, and P2SH-P2WSH multisig wallets.
+    /// Caravan supports P2SH, P2WSH, and P2SH-P2WSH multisig wallets. Caravan derives receive
+    /// addresses at `<xpub>/0/*` and change addresses at `<xpub>/1/*`, so an error is also
+    /// returned if the wallet's descriptors use other derivation paths.
     pub fn export_wallet(wallet: &Wallet, name: &str) -> Result<Self, &'static str> {
         // Get the descriptor directly from the wallet
         let descriptor = wallet.public_descriptor(KeychainKind::External);
@@ -511,6 +513,21 @@ impl CaravanExport {
             extended_public_keys: keys,
             starting_address_index: 0,
         };
+
+        // Caravan rebuilds the descriptors from the export, so they must match the wallet's.
+        let (external, internal) = export.to_descriptors()?;
+        let matches = |exported: &str, keychain: KeychainKind| {
+            Descriptor::<DescriptorPublicKey>::from_str(exported)
+                .ok()
+                .as_ref()
+                == Some(wallet.public_descriptor(keychain))
+        };
+        let has_change = wallet.keychains().count() > 1;
+        if !matches(&external, KeychainKind::External)
+            || (has_change && !matches(&internal, KeychainKind::Internal))
+        {
+            return Err("Caravan only supports <xpub>/0/* and <xpub>/1/* derivation paths");
+        }
 
         Ok(export)
     }
@@ -914,6 +931,26 @@ mod test {
         assert_eq!(export.address_type, CaravanAddressType::P2SHWrappedP2WSH);
         assert_eq!(export.quorum.required_signers, 2);
         assert_eq!(export.quorum.total_signers, 2);
+    }
+
+    #[test]
+    fn test_caravan_export_rejects_other_derivation_paths() {
+        let xpub = "xpub6ERApfZwUNrhLCkDtcHTcxd75RbzS1ed54G1LkBUHQVHQKqhMkhgbmJbZRkrgZw4koxb5JaHWkY4ALHY2grBGRjaDMzQLcgJvLJuZZvRcEL";
+        let desc = |path: &str| {
+            format!(
+                "wsh(sortedmulti(2,[119dbcab/48h/0h/0h/2h]{xpub}/{path},[e650dc93/48h/0h/0h/2h]{xpub}/{path}))"
+            )
+        };
+
+        // (receive path, change path)
+        for (receive, change) in [("5/*", "6/*"), ("0/*", "5/*"), ("7/0/*", "7/1/*")] {
+            let wallet = get_test_wallet(&desc(receive), &desc(change), Network::Bitcoin);
+            let export = CaravanExport::export_wallet(&wallet, "Test Wallet");
+            assert!(
+                export.is_err(),
+                "{receive} and {change} must not be exported"
+            );
+        }
     }
 
     #[test]
