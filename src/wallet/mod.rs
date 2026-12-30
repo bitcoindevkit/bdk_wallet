@@ -2790,6 +2790,10 @@ impl Wallet {
                 }
             }
         }
+        // An invalid copy doesn't reject a transaction that also has a valid copy in this call.
+        let accepted_txids: HashSet<Txid> =
+            accepted.iter().map(|(tx, _)| tx.compute_txid()).collect();
+        rejected.retain(|txid, _| !accepted_txids.contains(txid));
         let descendant_evictions = self.reject_descendants(&batch, &HashSet::new(), &mut rejected);
         accepted.retain(|(tx, _)| {
             !matches!(

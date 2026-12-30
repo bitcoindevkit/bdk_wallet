@@ -168,6 +168,31 @@ fn rejected_txids(events: &[WalletEvent]) -> Vec<Txid> {
     txids
 }
 
+/// Applies `txs` with `apply_unconfirmed_txs_events` and returns the rejected `(txid, reason)`
+/// pairs, sorted by txid.
+fn apply_unconfirmed_rejected(
+    wallet: &mut Wallet,
+    txs: &[&Transaction],
+) -> Vec<(Txid, TxRejectedReason)> {
+    let events = wallet.apply_unconfirmed_txs_events(txs.iter().map(|tx| ((*tx).clone(), 1_000)));
+    let mut rejected: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            WalletEvent::TxRejected { txid, reason, .. } => Some((*txid, *reason)),
+            _ => None,
+        })
+        .collect();
+    rejected.sort_by_key(|(txid, _)| *txid);
+    rejected
+}
+
+/// A copy of `tx` that fails signature verification. The txid is unchanged.
+fn unsigned_copy(tx: &Transaction) -> Transaction {
+    let mut unsigned = tx.clone();
+    unsigned.input[0].witness.clear();
+    unsigned
+}
+
 fn sorted_txids(txs: &[&Transaction]) -> Vec<Txid> {
     let mut txids: Vec<Txid> = txs.iter().map(|tx| tx.compute_txid()).collect();
     txids.sort();
@@ -384,4 +409,100 @@ fn descendants_of_unverified_parent_already_in_wallet_are_accepted() {
     let txs = [&chain.parent, &chain.child];
     assert_eq!(apply(&mut wallet, &txs, true), vec![parent_txid]);
     assert_eq!(wallet.balance().total(), Amount::from_sat(79_000));
+}
+
+/// A txid doesn't commit to witnesses. If one copy of the parent fails verification and another
+/// copy succeeds, the parent is applied, so its child in the same batch must not be rejected.
+#[test]
+fn valid_copy_of_parent_keeps_child_in_same_batch() {
+    for reverse in [false, true] {
+        let (mut wallet, chain) = wallet_and_chain();
+        let (foreign_op, foreign_txout) = chain.foreign.clone();
+        wallet.insert_txout(foreign_op, foreign_txout);
+        let unsigned = unsigned_copy(&chain.parent);
+        let txs = if reverse {
+            [&chain.parent, &unsigned, &chain.child]
+        } else {
+            [&unsigned, &chain.parent, &chain.child]
+        };
+        assert!(
+            apply_unconfirmed_rejected(&mut wallet, &txs).is_empty(),
+            "parent must not be reported rejected when a copy of it is applied"
+        );
+        assert_eq!(wallet.balance().total(), Amount::from_sat(79_000));
+        assert!(wallet.get_tx(chain.parent.compute_txid()).is_some());
+        assert!(wallet.get_tx(chain.child.compute_txid()).is_some());
+    }
+}
+
+/// If the child is already in the wallet, a mixed batch of the parent must not evict it.
+#[test]
+fn valid_copy_of_parent_keeps_already_stored_child() {
+    let (mut wallet, chain) = wallet_and_chain();
+    let (foreign_op, foreign_txout) = chain.foreign.clone();
+    wallet.insert_txout(foreign_op, foreign_txout);
+    assert!(apply_unconfirmed_rejected(&mut wallet, &[&chain.child]).is_empty());
+    assert!(wallet.get_tx(chain.child.compute_txid()).is_some());
+
+    let unsigned = unsigned_copy(&chain.parent);
+    let txs = [&unsigned, &chain.parent, &chain.child];
+    assert!(apply_unconfirmed_rejected(&mut wallet, &txs).is_empty());
+    assert_eq!(wallet.balance().total(), Amount::from_sat(79_000));
+    assert!(wallet.get_tx(chain.child.compute_txid()).is_some());
+}
+
+/// Only invalid copies of the parent still reject the child.
+#[test]
+fn invalid_copies_of_parent_still_reject_child() {
+    let (mut wallet, chain) = wallet_and_chain();
+    let (foreign_op, foreign_txout) = chain.foreign.clone();
+    wallet.insert_txout(foreign_op, foreign_txout);
+    let unsigned = unsigned_copy(&chain.parent);
+    let rejected = apply_unconfirmed_rejected(&mut wallet, &[&unsigned, &chain.child]);
+    let mut expected = vec![
+        (
+            chain.parent.compute_txid(),
+            TxRejectedReason::InvalidInput { input_index: 0 },
+        ),
+        (
+            chain.child.compute_txid(),
+            TxRejectedReason::RejectedParent { input_index: 0 },
+        ),
+    ];
+    expected.sort_by_key(|(txid, _)| *txid);
+    assert_eq!(rejected, expected);
+    assert_only_coin_is_spendable(&mut wallet);
+}
+
+/// A child that has both an invalid and a valid copy is still rejected if the parent has no valid
+/// copy.
+#[test]
+fn valid_copy_of_child_is_rejected_if_parent_is_rejected() {
+    for reverse in [false, true] {
+        let (mut wallet, chain) = wallet_and_chain();
+        let (foreign_op, foreign_txout) = chain.foreign.clone();
+        wallet.insert_txout(foreign_op, foreign_txout);
+        let unsigned_parent = unsigned_copy(&chain.parent);
+        let unsigned_child = unsigned_copy(&chain.child);
+        let txs = if reverse {
+            [&unsigned_parent, &chain.child, &unsigned_child]
+        } else {
+            [&unsigned_parent, &unsigned_child, &chain.child]
+        };
+        let rejected = apply_unconfirmed_rejected(&mut wallet, &txs);
+        let mut expected = vec![
+            (
+                chain.parent.compute_txid(),
+                TxRejectedReason::InvalidInput { input_index: 0 },
+            ),
+            (
+                chain.child.compute_txid(),
+                TxRejectedReason::RejectedParent { input_index: 0 },
+            ),
+        ];
+        expected.sort_by_key(|(txid, _)| *txid);
+        assert_eq!(rejected, expected);
+        assert_only_coin_is_spendable(&mut wallet);
+        assert!(wallet.get_tx(chain.child.compute_txid()).is_none());
+    }
 }
