@@ -506,3 +506,56 @@ fn valid_copy_of_child_is_rejected_if_parent_is_rejected() {
         assert!(wallet.get_tx(chain.child.compute_txid()).is_none());
     }
 }
+
+/// Documents a known limitation: `apply_unconfirmed_txs` does not store transactions that are not
+/// relevant to the wallet. If such a transaction arrives before the rejected parent, a later
+/// payment that depends on it cannot be linked back, so the payment stays counted.
+#[test]
+fn descendant_through_unrelated_tx_applied_earlier_is_not_rejected() {
+    let (mut wallet, chain) = wallet_and_chain();
+    let unrelated = Transaction {
+        input: vec![spend(OutPoint::new(chain.parent.compute_txid(), 1))],
+        output: vec![txout(3_500, foreign_spk())],
+        ..new_tx(0)
+    };
+    let payment = Transaction {
+        input: vec![spend(OutPoint::new(unrelated.compute_txid(), 0))],
+        output: vec![txout(
+            3_000,
+            wallet
+                .next_unused_address(KeychainKind::External)
+                .script_pubkey(),
+        )],
+        ..new_tx(0)
+    };
+
+    assert!(apply_unconfirmed_rejected(&mut wallet, &[&unrelated]).is_empty());
+    assert!(wallet.tx_graph().get_tx(unrelated.compute_txid()).is_none());
+    assert!(apply_unconfirmed_rejected(&mut wallet, &[&payment]).is_empty());
+    assert!(wallet.get_tx(payment.compute_txid()).is_some());
+    assert_eq!(wallet.balance().total(), Amount::from_sat(103_000));
+
+    let rejected = apply_unconfirmed_rejected(&mut wallet, &[&chain.parent]);
+    assert_eq!(
+        rejected,
+        vec![(
+            chain.parent.compute_txid(),
+            TxRejectedReason::MissingPrevouts { input_index: 0 },
+        )]
+    );
+    assert!(wallet.get_tx(payment.compute_txid()).is_some());
+    assert_eq!(wallet.balance().total(), Amount::from_sat(103_000));
+
+    // Once the unrelated transaction is seen again with the rejected parent, the payment is
+    // linked and evicted.
+    let rejected = apply_unconfirmed_rejected(&mut wallet, &[&chain.parent, &unrelated]);
+    assert_eq!(
+        rejected,
+        vec![(
+            chain.parent.compute_txid(),
+            TxRejectedReason::MissingPrevouts { input_index: 0 },
+        )]
+    );
+    assert!(wallet.get_tx(payment.compute_txid()).is_none());
+    assert_only_coin_is_spendable(&mut wallet);
+}

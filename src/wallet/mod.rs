@@ -2136,7 +2136,12 @@ impl Wallet {
     /// update and in later ones, until the wallet accepts the dropped transaction. Otherwise the
     /// balance would count both the coins that the dropped transaction spends and the outputs that
     /// depend on it. Descendants that the wallet already holds are evicted. Dropped and evicted
-    /// descendants are accepted when the chain source returns them again after that.
+    /// descendants are accepted when the chain source returns them again after that. Descendants
+    /// are only found through transactions that the wallet knows. It may not know the ones that
+    /// are not relevant to it: [`Wallet::apply_unconfirmed_txs`] doesn't store them, and chain
+    /// sources usually leave them out of updates. A descendant linked only through such a
+    /// transaction is not rejected until the wallet sees that transaction and the dropped one
+    /// again.
     ///
     /// Whether the prevouts are provided depends on the chain source:
     ///
